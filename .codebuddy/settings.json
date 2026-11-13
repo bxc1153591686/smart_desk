@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(mysql*)",
+      "Bash(*DROP*)",
+      "Bash(*TRUNCATE*)",
+      "Write(**/.env)",
+      "Write(**/chroma_data/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "command": "python .codebuddy/hooks/guard_sql.py"
+      },
+      {
+        "matcher": "Write|Edit",
+        "command": "python .codebuddy/hooks/check_desensitize.py"
+      },
+      {
+        "matcher": "Bash|Write",
+        "command": "python .codebuddy/hooks/guard_agent_write.py"
+      }
+    ]
+  }
+}

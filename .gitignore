@@ -1,0 +1,22 @@
+# 环境与密钥
+.env
+
+# 本机口径覆盖（含本机数据库口令）
+CODEBUDDY.local.md
+
+# 向量库持久化目录
+chroma_data/
+
+# 前端依赖
+node_modules/
+
+# Python 缓存与虚拟环境
+__pycache__/
+.venv/
+
+# 编辑器配置（PyCharm 本地设置，不入库）
+.idea/
+
+# 日志与系统文件
+*.log
+.DS_Store
