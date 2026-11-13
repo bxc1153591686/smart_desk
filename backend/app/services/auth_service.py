@@ -42,7 +42,11 @@ class AuthService:
     async def _issue(self, user: SysUser, role_code: str, role_name: str) -> TokenOut:
         perms = await self.roles.permission_codes(user.role_id)
         access, expires_in = create_access_token(
-            user_id=user.id, username=user.username, role_code=role_code, perms=perms
+            user_id=user.id,
+            username=user.username,
+            name=user.name,
+            role_code=role_code,
+            perms=perms,
         )
         return TokenOut(
             access_token=access,
@@ -67,7 +71,13 @@ class AuthService:
         user.last_login_at = datetime.now()
         await op_log_service.record(
             self.db,
-            CurrentUser(id=user.id, username=user.username, role_code=role.code, perms=frozenset()),
+            CurrentUser(
+                id=user.id,
+                username=user.username,
+                name=user.name,
+                role_code=role.code,
+                perms=frozenset(),
+            ),
             module="auth",
             action="login",
             target=f"user:{user.id}",
@@ -95,7 +105,13 @@ class AuthService:
         await self.db.flush()
         await op_log_service.record(
             self.db,
-            CurrentUser(id=user.id, username=user.username, role_code=role.code, perms=frozenset()),
+            CurrentUser(
+                id=user.id,
+                username=user.username,
+                name=user.name,
+                role_code=role.code,
+                perms=frozenset(),
+            ),
             module="auth",
             action="register",
             target=f"user:{user.id}",

@@ -43,7 +43,11 @@ def test_password_longer_than_bcrypt_limit_rejected() -> None:
 
 def test_access_token_carries_permission_snapshot() -> None:
     token, expires_in = create_access_token(
-        user_id=7, username="frontline", role_code="frontline", perms=["ticket:view"]
+        user_id=7,
+        username="frontline",
+        name="李晓峰",
+        role_code="frontline",
+        perms=["ticket:view"],
     )
     payload = decode_token(token, expected="access")
     assert payload["sub"] == "7"
@@ -62,7 +66,7 @@ def test_refresh_token_cannot_be_used_as_access() -> None:
 
 def test_tampered_token_rejected() -> None:
     token, _ = create_access_token(
-        user_id=1, username="admin", role_code="admin", perms=["system:user"]
+        user_id=1, username="admin", name="系统管理员", role_code="admin", perms=["system:user"]
     )
     tampered = token[:-2] + ("aa" if not token.endswith("aa") else "bb")
     with pytest.raises(BizException) as exc:

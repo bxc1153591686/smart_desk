@@ -1,0 +1,143 @@
+"""工单出入参。
+
+出参约束：提单人/处理人姓名一律脱敏（红线第 3 条），Service 统一转，不在这里做。
+"""
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class TicketBrief(BaseModel):
+    """历史方案命中：只给分派台做参考，不含提单人等敏感信息。"""
+
+    id: int
+    ticket_no: str
+    title: str
+    group_code: str
+    closed_at: datetime | None = None
+    reply_excerpt: str | None = Field(default=None, description="最后一次回复摘要，最多 120 字")
+
+
+class TicketEventOut(BaseModel):
+    id: int
+    action: str
+    operator_name: str | None = Field(default=None, description="已脱敏")
+    summary: str | None = None
+    payload: dict | None = None
+    create_at: datetime
+
+
+class TicketOut(BaseModel):
+    id: int
+    ticket_no: str
+    title: str
+    description: str | None = None
+    group_code: str
+    group_name: str
+    status: str
+    is_permission: int
+    batch_id: int | None = None
+    assignee_id: int | None = None
+    assignee_name: str | None = Field(default=None, description="已脱敏")
+    reporter_id: int | None = None
+    reporter_name: str | None = Field(default=None, description="已脱敏")
+    reporter_campus: str | None = None
+    create_at: datetime
+    closed_at: datetime | None = None
+
+
+class TicketDetailOut(TicketOut):
+    events: list[TicketEventOut] = Field(default_factory=list)
+
+
+class TicketCreateIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200, description="常极短，如「上不去」")
+    description: str | None = Field(default=None, max_length=2000)
+    group_code: str | None = Field(default=None, max_length=32, description="留空则按规则推荐")
+    reporter_id: int | None = None
+    reporter_campus: str | None = Field(default=None, max_length=32)
+
+
+class TicketUpdateIn(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    group_code: str | None = Field(default=None, max_length=32)
+    reporter_campus: str | None = Field(default=None, max_length=32)
+
+
+class CandidateOut(BaseModel):
+    group_code: str
+    group_name: str
+    score: int
+    hits: list[str] = Field(default_factory=list)
+
+
+class RecommendOut(BaseModel):
+    ticket_id: int
+    group_code: str | None
+    group_name: str | None
+    confidence: int
+    candidates: list[CandidateOut] = Field(default_factory=list)
+    is_permission: bool
+    force_second_line: bool
+    reason: str
+    history: list[TicketBrief] = Field(default_factory=list)
+
+
+class AdoptIn(BaseModel):
+    group_code: str | None = Field(default=None, max_length=32, description="改派可同时改组")
+    assignee_id: int = Field(gt=0, description="处理人 id")
+    action: Literal["adopt", "reassign"] = "adopt"
+    note: str | None = Field(default=None, max_length=500)
+
+
+class ReplyIn(BaseModel):
+    content: str = Field(min_length=1, max_length=2000, description="按历史方案回复的内容")
+
+
+class EffectivenessIn(BaseModel):
+    effective: bool = Field(description="是否确认有效；无效必须写原因")
+    reason: str | None = Field(default=None, max_length=200, description="无效原因")
+    note: str | None = Field(default=None, max_length=500)
+    faq_candidate: bool = Field(default=False, description="是否建议沉淀为 FAQ 候选（阶段三生效）")
+
+
+class BatchOut(BaseModel):
+    id: int
+    batch_no: str
+    source_sig: str
+    group_code: str
+    group_name: str
+    campus: str | None = None
+    window_start: datetime
+    window_end: datetime
+    ticket_count: int
+    status: str
+    confirmed_by: int | None = None
+    confirmed_at: datetime | None = None
+    note: str | None = None
+
+
+class BatchConfirmIn(BaseModel):
+    batch_id: int = Field(gt=0)
+    action: Literal["confirm", "dismiss"]
+    assignee_id: int | None = Field(default=None, description="确认合并时可统一指派处理人")
+    note: str | None = Field(default=None, max_length=500)
+
+
+class TicketStatsOut(BaseModel):
+    pending: int
+    permission_pending: int
+    candidate_batches: int
+    reviewing: int
+
+
+class AssigneeOut(BaseModel):
+    """可指派人员：只给分派台选人用，姓名为脱敏值。"""
+
+    id: int
+    name: str
+    role_code: str
+    role_name: str

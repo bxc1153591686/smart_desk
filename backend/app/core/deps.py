@@ -67,6 +67,7 @@ class CurrentUser:
 
     id: int
     username: str
+    name: str
     role_code: str
     perms: frozenset[str]
 
@@ -97,6 +98,7 @@ async def get_current_user(
     return CurrentUser(
         id=user_id,
         username=payload.get("username", ""),
+        name=payload.get("name", ""),
         role_code=payload.get("role", ""),
         perms=frozenset(payload.get("perms") or ()),
     )

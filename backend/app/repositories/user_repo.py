@@ -68,6 +68,14 @@ class UserRepository:
         ).all()
         return [(r[0], r[1], r[2]) for r in rows], total
 
+    async def names_by_ids(self, user_ids: list[int]) -> dict[int, str]:
+        """批量取名，避免列表页按行查用户（N+1）。返回原值，脱敏在 Service 做。"""
+        ids = [i for i in {*user_ids} if i]
+        if not ids:
+            return {}
+        stmt = select(SysUser.id, SysUser.name).where(SysUser.id.in_(ids))
+        return {uid: name for uid, name in (await self.db.execute(stmt)).all()}
+
     async def count_active_by_role(self, role_id: int) -> int:
         # 防止把最后一个可用管理员停用/删除，导致系统再也没人能进系统管理页
         stmt = (

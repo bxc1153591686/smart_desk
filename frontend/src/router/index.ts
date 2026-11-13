@@ -28,13 +28,13 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'ticket/dispatch',
         name: 'ticket-dispatch',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/ticket/dispatch/index.vue'),
         meta: { title: '工单分派台', icon: 'Promotion', group: '业务', permission: 'ticket:assign' },
       },
       {
         path: 'ticket/review',
         name: 'ticket-review',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/ticket/review/index.vue'),
         meta: { title: '二线复核', icon: 'CircleCheck', group: '业务', permission: 'ticket:review' },
       },
       {

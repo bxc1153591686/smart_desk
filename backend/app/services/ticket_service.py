@@ -1,0 +1,659 @@
+"""工单业务：状态机、分派建议、采纳/改派、二线复核、同源批次。
+
+红线落点（每一条都能在方法里指出来）：
+- 不自动执行账号/权限变更 → 本模块没有任何"改权限"的动作，权限类单只允许转二线与关闭；
+- 权限类单强制二线 → `adopt()` 里对 is_permission=1 的工单校验处理人角色必须是 secondline，
+  且一线角色不能采纳自动推荐结果；
+- 不自动判定已解决 → `effectiveness()` 必须由二线提交结论，无效必须写原因；
+- 合并不自动生效 → 扫描只产出 candidate 批次，`confirm_batch()` 由人确认后才 confirmed。
+"""
+
+from datetime import datetime
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import CurrentUser
+from app.core.exceptions import BizException, ErrorCode
+from app.models.batch import BizTicketBatch
+from app.models.ticket import BizTicket
+from app.models.ticket_event import BizTicketEvent
+from app.repositories.dict_repo import DictRepository
+from app.repositories.role_repo import RoleRepository
+from app.repositories.ticket_repo import TicketRepository
+from app.repositories.user_repo import UserRepository
+from app.schemas.ticket import (
+    AdoptIn,
+    AssigneeOut,
+    BatchConfirmIn,
+    BatchOut,
+    CandidateOut,
+    EffectivenessIn,
+    RecommendOut,
+    ReplyIn,
+    TicketBrief,
+    TicketCreateIn,
+    TicketDetailOut,
+    TicketEventOut,
+    TicketOut,
+    TicketStatsOut,
+    TicketUpdateIn,
+)
+from app.services import op_log_service, ticket_rules
+from app.services.ticket_rules import GROUP_LABEL, Recommendation
+from app.utils.desensitize import mask_name
+
+STATUS_LABEL = {
+    "pending": "待分派",
+    "assigned": "已分派",
+    "processing": "处理中",
+    "replied": "已回复",
+    "reviewing": "待复核",
+    "closed": "已关闭",
+}
+
+SECOND_LINE_ROLE = "secondline"
+FRONTLINE_ROLE = "frontline"
+
+
+class TicketService:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+        self.repo = TicketRepository(db)
+        self.users = UserRepository(db)
+        self.roles = RoleRepository(db)
+        self.dicts = DictRepository(db)
+
+    # ------------------------------------------------------------------ 出参转换
+    async def _group_map(self) -> dict[str, str]:
+        return {d.dict_key: d.dict_value for d in await self.dicts.list_by_type("ticket_group")}
+
+    async def _names(self, tickets: list[BizTicket]) -> dict[int, str]:
+        ids: list[int] = []
+        for t in tickets:
+            ids.extend([i for i in (t.reporter_id, t.assignee_id) if i])
+        return await self.users.names_by_ids(ids)
+
+    def _to_out(self, t: BizTicket, groups: dict[str, str], names: dict[int, str]) -> TicketOut:
+        return TicketOut(
+            id=t.id,
+            ticket_no=t.ticket_no,
+            title=t.title,
+            description=t.description,
+            group_code=t.group_code,
+            group_name=groups.get(t.group_code, GROUP_LABEL.get(t.group_code, t.group_code)),
+            status=t.status,
+            is_permission=t.is_permission,
+            batch_id=t.batch_id,
+            assignee_id=t.assignee_id,
+            assignee_name=mask_name(names.get(t.assignee_id)) if t.assignee_id else None,
+            reporter_id=t.reporter_id,
+            reporter_name=mask_name(names.get(t.reporter_id)) if t.reporter_id else None,
+            reporter_campus=t.reporter_campus,
+            create_at=t.create_at,
+            closed_at=t.closed_at,
+        )
+
+    # ------------------------------------------------------------------ 查询
+    async def list_tickets(
+        self, *, offset: int, limit: int, **filters
+    ) -> tuple[list[TicketOut], int]:
+        rows, total = await self.repo.list_page(offset=offset, limit=limit, **filters)
+        groups = await self._group_map()
+        names = await self._names(rows)
+        return [self._to_out(t, groups, names) for t in rows], total
+
+    async def get_ticket(self, ticket_id: int) -> TicketDetailOut:
+        ticket = await self._require(ticket_id)
+        groups = await self._group_map()
+        names = await self._names([ticket])
+        events = await self.repo.list_events(ticket_id)
+        # 事件里的操作人姓名同样要脱敏：这里用姓名快照，不再回查用户表
+        event_out = [
+            TicketEventOut(
+                id=e.id,
+                action=e.action,
+                operator_name=mask_name(e.operator_name) if e.operator_name else None,
+                summary=e.summary,
+                payload=e.payload,
+                create_at=e.create_at,
+            )
+            for e in events
+        ]
+        base = self._to_out(ticket, groups, names)
+        return TicketDetailOut(**base.model_dump(), events=event_out)
+
+    async def stats(self) -> TicketStatsOut:
+        return TicketStatsOut(
+            pending=await self.repo.count_by_status("pending"),
+            permission_pending=await self.repo.count_permission_pending(),
+            candidate_batches=await self.repo.count_batches("candidate"),
+            reviewing=await self.repo.count_by_status("reviewing"),
+        )
+
+    async def assignees(self, role_code: str | None) -> list[AssigneeOut]:
+        codes = [role_code] if role_code else [SECOND_LINE_ROLE, "supervisor", FRONTLINE_ROLE]
+        rows = await self.repo.list_assignees(codes)
+        # 姓名脱敏：分派台只需要区分"派给谁"，不需要看到完整姓名
+        return [
+            AssigneeOut(
+                id=u.id,
+                name=mask_name(u.name) or u.username,
+                role_code=r.code,
+                role_name=r.name,
+            )
+            for u, r in rows
+        ]
+
+    # ------------------------------------------------------------------ 写操作
+    async def create(self, data: TicketCreateIn, user: CurrentUser, ip: str | None) -> TicketOut:
+        rec = ticket_rules.recommend(data.title, data.description)
+        group_code = data.group_code or rec.group_code
+        if not group_code:
+            raise BizException(ErrorCode.PARAM_INVALID, "无法判定专业组，请手工选择后再提交")
+        await self._ensure_group(group_code)
+
+        ticket = BizTicket(
+            ticket_no=await self._new_no(),
+            title=data.title,
+            description=data.description,
+            reporter_id=data.reporter_id or user.id,
+            reporter_campus=data.reporter_campus,
+            group_code=group_code,
+            status="pending",
+            # 权限类由规则判定，不由提单人自己勾：漏判权限类是本项目最不可接受的错
+            is_permission=1 if (rec.is_permission or group_code == "account") else 0,
+        )
+        for attempt in range(2):
+            self.repo.add(ticket)
+            try:
+                await self.db.flush()
+                break
+            except IntegrityError:
+                # 并发拿到同一个号：撤销这条 insert，换号后重试一次（唯一索引兜底，不靠号段锁）
+                await self.db.rollback()
+                if attempt == 1:
+                    raise BizException(
+                        ErrorCode.INTERNAL_ERROR, "工单编号生成冲突，请重试", 500
+                    ) from None
+                ticket = BizTicket(
+                    ticket_no=await self._new_no(),
+                    title=data.title,
+                    description=data.description,
+                    reporter_id=data.reporter_id or user.id,
+                    reporter_campus=data.reporter_campus,
+                    group_code=group_code,
+                    status="pending",
+                    is_permission=1 if (rec.is_permission or group_code == "account") else 0,
+                )
+
+        self.repo.add_event(
+            BizTicketEvent(
+                ticket_id=ticket.id,
+                action="create",
+                operator_id=user.id,
+                operator_name=self._raw_name(user),
+                summary=f"提单：{data.title}",
+                payload={"group_code": group_code, "is_permission": ticket.is_permission},
+            )
+        )
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="create",
+            target=f"ticket:{ticket.ticket_no}",
+            detail={"group": group_code},
+            ip=ip,
+        )
+        await self.db.commit()
+        # create_at 是服务端默认值，INSERT 后未加载；异步会话惰性加载会抛 MissingGreenlet
+        await self.db.refresh(ticket)
+        groups = await self._group_map()
+        return self._to_out(ticket, groups, {})
+
+    async def update(
+        self, ticket_id: int, data: TicketUpdateIn, user: CurrentUser, ip: str | None
+    ) -> TicketOut:
+        ticket = await self._require(ticket_id)
+        if ticket.status not in {"pending", "assigned"}:
+            raise BizException(
+                ErrorCode.TICKET_STATUS_ILLEGAL, "工单已开始处理，不能再修改标题与分组"
+            )
+        changed: dict[str, object] = {}
+        if data.title is not None and data.title != ticket.title:
+            ticket.title = data.title
+            changed["title"] = True
+        if data.description is not None:
+            ticket.description = data.description
+            changed["description"] = True
+        if data.reporter_campus is not None:
+            ticket.reporter_campus = data.reporter_campus
+            changed["campus"] = data.reporter_campus
+        if data.group_code is not None and data.group_code != ticket.group_code:
+            await self._ensure_group(data.group_code)
+            # 人工改组后要重算 is_permission：改成账号组就必须按权限类走
+            ticket.group_code = data.group_code
+            ticket.is_permission = 1 if data.group_code == "account" else ticket.is_permission
+            changed["group"] = data.group_code
+
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="update",
+            target=f"ticket:{ticket.ticket_no}",
+            detail=changed or None,
+            ip=ip,
+        )
+        await self.db.commit()
+        groups = await self._group_map()
+        names = await self._names([ticket])
+        return self._to_out(ticket, groups, names)
+
+    async def recommend(self, ticket_id: int, user: CurrentUser, ip: str | None) -> RecommendOut:
+        """产出分派建议。只写一条 recommend 事件，不改工单状态。"""
+        ticket = await self._require(ticket_id)
+        rec = ticket_rules.recommend(ticket.title, ticket.description)
+        history = await self._history(ticket, rec)
+
+        self.repo.add_event(
+            BizTicketEvent(
+                ticket_id=ticket.id,
+                action="recommend",
+                operator_id=user.id,
+                operator_name=self._raw_name(user),
+                summary=rec.reason,
+                payload={
+                    "group_code": rec.group_code,
+                    "confidence": rec.confidence,
+                    "is_permission": rec.is_permission,
+                    "engine": "rules-v1",
+                },
+            )
+        )
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="recommend",
+            target=f"ticket:{ticket.ticket_no}",
+            detail={"group": rec.group_code, "confidence": rec.confidence},
+            ip=ip,
+        )
+        await self.db.commit()
+
+        groups = await self._group_map()
+        return RecommendOut(
+            ticket_id=ticket.id,
+            group_code=rec.group_code,
+            group_name=groups.get(rec.group_code or "", None),
+            confidence=rec.confidence,
+            candidates=[
+                CandidateOut(
+                    group_code=c.group_code,
+                    group_name=groups.get(
+                        c.group_code, GROUP_LABEL.get(c.group_code, c.group_code)
+                    ),
+                    score=c.score,
+                    hits=c.hits[:6],
+                )
+                for c in rec.candidates
+            ],
+            is_permission=rec.is_permission or ticket.is_permission == 1,
+            force_second_line=rec.is_permission or ticket.is_permission == 1,
+            reason=rec.reason,
+            history=history,
+        )
+
+    async def adopt(
+        self, ticket_id: int, data: AdoptIn, user: CurrentUser, ip: str | None
+    ) -> TicketOut:
+        ticket = await self._require(ticket_id)
+        if ticket.status not in {"pending", "assigned"}:
+            raise BizException(
+                ErrorCode.TICKET_STATUS_ILLEGAL,
+                f"工单当前为「{STATUS_LABEL.get(ticket.status, ticket.status)}」，不能再分派",
+            )
+
+        assignee = await self.users.get_by_id(data.assignee_id)
+        if assignee is None or assignee.status != 1:
+            raise BizException(ErrorCode.PARAM_INVALID, "处理人不存在或已停用")
+        assignee_role = await self.roles.get_by_id(assignee.role_id)
+
+        # 红线：权限类单必须二线人工处理，一线不可采纳自动结果
+        if ticket.is_permission == 1:
+            if assignee_role is None or assignee_role.code != SECOND_LINE_ROLE:
+                raise BizException(
+                    ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                    "权限类工单必须指派给二线工程师",
+                )
+            if user.role_code == FRONTLINE_ROLE:
+                raise BizException(
+                    ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                    "权限类工单一线不可采纳推荐结果，请转二线处理",
+                )
+
+        if data.group_code and data.group_code != ticket.group_code:
+            await self._ensure_group(data.group_code)
+            ticket.group_code = data.group_code
+
+        from_status = ticket.status
+        ticket.assignee_id = assignee.id
+        ticket.status = "assigned"
+
+        action = "reassign" if (data.action == "reassign" or from_status == "assigned") else "adopt"
+        self.repo.add_event(
+            BizTicketEvent(
+                ticket_id=ticket.id,
+                action=action,
+                operator_id=user.id,
+                operator_name=self._raw_name(user),
+                summary=data.note or f"指派给 {mask_name(assignee.name)}",
+                payload={
+                    "from": from_status,
+                    "to": "assigned",
+                    "group_code": ticket.group_code,
+                    "assignee_id": assignee.id,
+                    "is_permission": ticket.is_permission,
+                },
+            )
+        )
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action=action,
+            target=f"ticket:{ticket.ticket_no}",
+            detail={"group": ticket.group_code, "assignee_id": assignee.id},
+            ip=ip,
+        )
+        await self.db.commit()
+        groups = await self._group_map()
+        names = {**await self._names([ticket]), assignee.id: assignee.name}
+        return self._to_out(ticket, groups, names)
+
+    async def start(self, ticket_id: int, user: CurrentUser, ip: str | None) -> TicketOut:
+        ticket = await self._require(ticket_id)
+        self._guard(ticket, {"assigned"}, "开始处理")
+        self._transition(ticket, "processing", "start", user, "开始处理")
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="start",
+            target=f"ticket:{ticket.ticket_no}",
+            ip=ip,
+        )
+        await self.db.commit()
+        return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
+
+    async def reply(
+        self, ticket_id: int, data: ReplyIn, user: CurrentUser, ip: str | None
+    ) -> TicketOut:
+        ticket = await self._require(ticket_id)
+        self._guard(ticket, {"assigned", "processing"}, "回复")
+        # 回复内容进事件而不进工单表：回复可以多次修订，工单表只保留最终状态
+        self._transition(ticket, "replied", "reply", user, data.content)
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="reply",
+            target=f"ticket:{ticket.ticket_no}",
+            ip=ip,
+        )
+        await self.db.commit()
+        return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
+
+    async def submit_review(self, ticket_id: int, user: CurrentUser, ip: str | None) -> TicketOut:
+        ticket = await self._require(ticket_id)
+        self._guard(ticket, {"replied"}, "提交复核")
+        self._transition(ticket, "reviewing", "submit_review", user, "提交二线复核")
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="submit-review",
+            target=f"ticket:{ticket.ticket_no}",
+            ip=ip,
+        )
+        await self.db.commit()
+        return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
+
+    async def effectiveness(
+        self, ticket_id: int, data: EffectivenessIn, user: CurrentUser, ip: str | None
+    ) -> TicketOut:
+        ticket = await self._require(ticket_id)
+        self._guard(ticket, {"reviewing", "replied"}, "回填有效性")
+        if not data.effective and not (data.reason or "").strip():
+            # 无效必须写原因：这是 badcase 分类的输入，缺原因等于这条数据废了
+            raise BizException(ErrorCode.PARAM_INVALID, "判定无效时必须填写原因")
+
+        self._transition(
+            ticket,
+            "closed",
+            "effectiveness",
+            user,
+            data.note or ("有效" if data.effective else f"无效：{data.reason}"),
+            payload={
+                "effective": data.effective,
+                "reason": data.reason,
+                "faq_candidate": data.faq_candidate,
+            },
+        )
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="effectiveness",
+            target=f"ticket:{ticket.ticket_no}",
+            detail={"effective": data.effective, "reason": data.reason},
+            ip=ip,
+        )
+        await self.db.commit()
+        return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
+
+    # ------------------------------------------------------------------ 同源批次
+    async def scan_batches(self, user: CurrentUser, ip: str | None) -> list[BatchOut]:
+        """扫描待分派工单，产出 candidate 批次（不自动合并）。
+
+        权限类单一律不参与合并：每张权限单的对象、时限都不同，合并会掩盖个体差异，
+        且红线要求权限类逐单二线处理。
+        """
+        pending = await self.repo.pending_without_batch()
+        buckets: dict[str, list[BizTicket]] = {}
+        for t in pending:
+            if t.is_permission == 1:
+                continue
+            sig = ticket_rules.source_signature(t.group_code, t.reporter_campus, t.title)
+            buckets.setdefault(sig, []).append(t)
+
+        created: list[BatchOut] = []
+        groups = await self._group_map()
+        for sig, tickets in buckets.items():
+            if len(tickets) < 2:
+                continue
+            window_start = min(t.create_at for t in tickets)
+            window_end = max(t.create_at for t in tickets)
+            existing = await self.repo.find_batch_by_sig(sig)
+            if existing:
+                # 已有候选批次：把新单并进去，而不是再造一个同指纹批次
+                existing.ticket_count += len(tickets)
+                existing.window_end = max(existing.window_end, window_end)
+                for t in tickets:
+                    t.batch_id = existing.id
+                created.append(self._batch_out(existing, groups))
+                continue
+
+            batch = BizTicketBatch(
+                batch_no=await self.repo.next_batch_no(f"BT-{datetime.now():%Y%m%d}-"),
+                source_sig=sig,
+                group_code=tickets[0].group_code,
+                campus=tickets[0].reporter_campus,
+                window_start=window_start,
+                window_end=window_end,
+                ticket_count=len(tickets),
+                status="candidate",
+            )
+            self.repo.add_batch(batch)
+            await self.db.flush()
+            for t in tickets:
+                t.batch_id = batch.id
+            created.append(self._batch_out(batch, groups))
+
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="scan-batches",
+            target=None,
+            detail={"created": len(created)},
+            ip=ip,
+        )
+        await self.db.commit()
+        return created
+
+    async def list_batches(self, status: str | None) -> list[BatchOut]:
+        groups = await self._group_map()
+        return [self._batch_out(b, groups) for b in await self.repo.list_batches(status=status)]
+
+    async def confirm_batch(
+        self, data: BatchConfirmIn, user: CurrentUser, ip: str | None
+    ) -> BatchOut:
+        batch = await self.repo.get_batch(data.batch_id)
+        if batch is None:
+            raise BizException(ErrorCode.PARAM_INVALID, "批次不存在", 404)
+        if batch.status != "candidate":
+            raise BizException(ErrorCode.TICKET_STATUS_ILLEGAL, "该批次已处理，不能重复确认")
+
+        tickets = await self.repo.tickets_of_batch(batch.id)
+        if data.action == "dismiss":
+            batch.status = "dismissed"
+            batch.note = data.note
+            # 解除关联：被忽略的批次不应继续影响后续扫描
+            for t in tickets:
+                t.batch_id = None
+        else:
+            assignee = None
+            if data.assignee_id:
+                assignee = await self.users.get_by_id(data.assignee_id)
+                if assignee is None or assignee.status != 1:
+                    raise BizException(ErrorCode.PARAM_INVALID, "处理人不存在或已停用")
+            batch.status = "confirmed"
+            batch.confirmed_by = user.id
+            batch.confirmed_at = datetime.now()
+            batch.note = data.note
+            for t in tickets:
+                if t.status == "pending":
+                    t.status = "assigned"
+                    t.assignee_id = assignee.id if assignee else t.assignee_id
+                self.repo.add_event(
+                    BizTicketEvent(
+                        ticket_id=t.id,
+                        action="batch_merge",
+                        operator_id=user.id,
+                        operator_name=self._raw_name(user),
+                        summary=f"并入批次 {batch.batch_no}（{batch.ticket_count} 单）",
+                        payload={"batch_id": batch.id, "batch_no": batch.batch_no},
+                    )
+                )
+
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action=f"batch-{data.action}",
+            target=f"batch:{batch.batch_no}",
+            detail={"tickets": batch.ticket_count, "assignee_id": data.assignee_id},
+            ip=ip,
+        )
+        await self.db.commit()
+        return self._batch_out(batch, await self._group_map())
+
+    # ------------------------------------------------------------------ 内部工具
+    async def _require(self, ticket_id: int) -> BizTicket:
+        ticket = await self.repo.get_by_id(ticket_id)
+        if ticket is None:
+            raise BizException(ErrorCode.TICKET_NOT_FOUND, "工单不存在", 404)
+        return ticket
+
+    async def _ensure_group(self, group_code: str) -> None:
+        codes = {d.dict_key for d in await self.dicts.list_by_type("ticket_group")}
+        if group_code not in codes:
+            raise BizException(ErrorCode.PARAM_INVALID, f"专业组不存在：{group_code}")
+
+    async def _new_no(self) -> str:
+        return await self.repo.next_no(f"TS-{datetime.now():%Y%m%d}-")
+
+    def _raw_name(self, user: CurrentUser) -> str:
+        # 事件表存姓名快照（出参再脱敏）：账号改名/停用后，历史事件仍能说清是谁操作的
+        return user.name or user.username
+
+    def _guard(self, ticket: BizTicket, allowed: set[str], action: str) -> None:
+        if ticket.status not in allowed:
+            raise BizException(
+                ErrorCode.TICKET_STATUS_ILLEGAL,
+                f"当前状态「{STATUS_LABEL.get(ticket.status, ticket.status)}」不支持{action}",
+            )
+
+    def _transition(
+        self,
+        ticket: BizTicket,
+        to_status: str,
+        action: str,
+        user: CurrentUser,
+        summary: str,
+        payload: dict | None = None,
+    ) -> None:
+        """状态流转的唯一出口：写状态 + 追加事件，两者必须同时发生。"""
+        from_status = ticket.status
+        ticket.status = to_status
+        if to_status == "closed":
+            ticket.closed_at = datetime.now()
+        self.repo.add_event(
+            BizTicketEvent(
+                ticket_id=ticket.id,
+                action=action,
+                operator_id=user.id,
+                operator_name=self._raw_name(user),
+                summary=summary,
+                payload={"from": from_status, "to": to_status, **(payload or {})},
+            )
+        )
+
+    async def _history(self, ticket: BizTicket, rec: Recommendation) -> list[TicketBrief]:
+        group = rec.group_code or ticket.group_code
+        keywords = rec.candidates[0].hits if rec.candidates else []
+        rows = await self.repo.closed_history(
+            group_code=group, keywords=keywords, exclude_id=ticket.id
+        )
+        summaries = await self.repo.reply_summaries([r.id for r in rows])
+        return [
+            TicketBrief(
+                id=r.id,
+                ticket_no=r.ticket_no,
+                title=r.title,
+                group_code=r.group_code,
+                closed_at=r.closed_at,
+                reply_excerpt=(summaries.get(r.id) or "")[:120] or None,
+            )
+            for r in rows
+        ]
+
+    def _batch_out(self, b: BizTicketBatch, groups: dict[str, str]) -> BatchOut:
+        return BatchOut(
+            id=b.id,
+            batch_no=b.batch_no,
+            source_sig=b.source_sig,
+            group_code=b.group_code,
+            group_name=groups.get(b.group_code, GROUP_LABEL.get(b.group_code, b.group_code)),
+            campus=b.campus,
+            window_start=b.window_start,
+            window_end=b.window_end,
+            ticket_count=b.ticket_count,
+            status=b.status,
+            confirmed_by=b.confirmed_by,
+            confirmed_at=b.confirmed_at,
+            note=b.note,
+        )

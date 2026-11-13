@@ -1,0 +1,240 @@
+"""工单与批次数据访问。状态流转校验不在这里——它需要角色与 is_permission，属 Service。"""
+
+from datetime import datetime
+
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.batch import BizTicketBatch
+from app.models.role import SysRole
+from app.models.ticket import BizTicket
+from app.models.ticket_event import BizTicketEvent
+from app.models.user import SysUser
+
+
+def _alive() -> Select:
+    return select(BizTicket).where(BizTicket.is_deleted == 0)
+
+
+class TicketRepository:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+
+    async def get_by_id(self, ticket_id: int) -> BizTicket | None:
+        return (
+            await self.db.execute(_alive().where(BizTicket.id == ticket_id))
+        ).scalar_one_or_none()
+
+    async def list_page(
+        self,
+        *,
+        offset: int,
+        limit: int,
+        status: str | None = None,
+        group_code: str | None = None,
+        keyword: str | None = None,
+        is_permission: int | None = None,
+        campus: str | None = None,
+        batch_id: int | None = None,
+    ) -> tuple[list[BizTicket], int]:
+        conds = [BizTicket.is_deleted == 0]
+        if status:
+            conds.append(BizTicket.status == status)
+        if group_code:
+            conds.append(BizTicket.group_code == group_code)
+        if is_permission is not None:
+            conds.append(BizTicket.is_permission == is_permission)
+        if campus:
+            conds.append(BizTicket.reporter_campus == campus)
+        if batch_id is not None:
+            conds.append(BizTicket.batch_id == batch_id)
+        if keyword:
+            like = f"%{keyword}%"
+            conds.append(or_(BizTicket.title.like(like), BizTicket.ticket_no.like(like)))
+
+        total = (
+            await self.db.execute(select(func.count()).select_from(BizTicket).where(*conds))
+        ).scalar_one()
+        rows = (
+            await self.db.execute(
+                _alive()
+                .where(*conds)
+                # 分派台先看旧单：积压越久越该先处理
+                .order_by(BizTicket.create_at.asc(), BizTicket.id.asc())
+                .offset(offset)
+                .limit(limit)
+            )
+        ).scalars()
+        return list(rows), total
+
+    async def next_no(self, prefix: str) -> str:
+        """TS-yyyymmdd-0001：按当日最大序号 +1。
+
+        并发下两个请求可能拿到同一个号，靠 ticket_no 唯一索引兜底，
+        Service 捕获后重试一次即可（演示环境并发很低，不做号段预分配）。
+        """
+        stmt = (
+            select(BizTicket.ticket_no)
+            .where(BizTicket.ticket_no.like(f"{prefix}%"))
+            .order_by(BizTicket.ticket_no.desc())
+            .limit(1)
+        )
+        last = (await self.db.execute(stmt)).scalar_one_or_none()
+        seq = int(last.rsplit("-", 1)[1]) + 1 if last else 1
+        return f"{prefix}{seq:04d}"
+
+    def add(self, ticket: BizTicket) -> BizTicket:
+        self.db.add(ticket)
+        return ticket
+
+    # ---------- 事件 ----------
+    def add_event(self, event: BizTicketEvent) -> BizTicketEvent:
+        self.db.add(event)
+        return event
+
+    async def list_events(self, ticket_id: int) -> list[BizTicketEvent]:
+        stmt = (
+            select(BizTicketEvent)
+            .where(BizTicketEvent.ticket_id == ticket_id)
+            .order_by(BizTicketEvent.id.asc())
+        )
+        return list((await self.db.execute(stmt)).scalars())
+
+    async def reply_summaries(self, ticket_ids: list[int]) -> dict[int, str]:
+        """取每张工单最后一次 reply 事件的内容，用于历史方案摘要。"""
+        if not ticket_ids:
+            return {}
+        stmt = (
+            select(BizTicketEvent.ticket_id, BizTicketEvent.summary)
+            .where(BizTicketEvent.ticket_id.in_(ticket_ids), BizTicketEvent.action == "reply")
+            .order_by(BizTicketEvent.id.desc())
+        )
+        result: dict[int, str] = {}
+        for ticket_id, summary in (await self.db.execute(stmt)).all():
+            if ticket_id not in result and summary:
+                result[ticket_id] = summary
+        return result
+
+    # ---------- 历史方案 ----------
+    async def closed_history(
+        self, *, group_code: str, keywords: list[str], exclude_id: int, limit: int = 3
+    ) -> list[BizTicket]:
+        conds = [
+            BizTicket.is_deleted == 0,
+            BizTicket.group_code == group_code,
+            BizTicket.status == "closed",
+            BizTicket.id != exclude_id,
+        ]
+        if keywords:
+            conds.append(or_(*[BizTicket.title.like(f"%{kw}%") for kw in keywords[:4]]))
+        stmt = (
+            select(BizTicket)
+            .where(*conds)
+            # 最近的先给：历史方案的价值随时间衰减
+            .order_by(BizTicket.closed_at.desc(), BizTicket.id.desc())
+            .limit(limit)
+        )
+        return list((await self.db.execute(stmt)).scalars())
+
+    # ---------- 统计 ----------
+    async def count_by_status(self, status: str) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(BizTicket)
+            .where(BizTicket.is_deleted == 0, BizTicket.status == status)
+        )
+        return (await self.db.execute(stmt)).scalar_one()
+
+    async def count_permission_pending(self) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(BizTicket)
+            .where(
+                BizTicket.is_deleted == 0,
+                BizTicket.status == "pending",
+                BizTicket.is_permission == 1,
+            )
+        )
+        return (await self.db.execute(stmt)).scalar_one()
+
+    # ---------- 批次 ----------
+    def add_batch(self, batch: BizTicketBatch) -> BizTicketBatch:
+        self.db.add(batch)
+        return batch
+
+    async def get_batch(self, batch_id: int) -> BizTicketBatch | None:
+        stmt = select(BizTicketBatch).where(
+            BizTicketBatch.id == batch_id, BizTicketBatch.is_deleted == 0
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def find_batch_by_sig(self, sig: str) -> BizTicketBatch | None:
+        stmt = (
+            select(BizTicketBatch)
+            .where(
+                BizTicketBatch.source_sig == sig,
+                BizTicketBatch.status == "candidate",
+                BizTicketBatch.is_deleted == 0,
+            )
+            .limit(1)
+        )
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def list_batches(self, *, status: str | None, limit: int = 20) -> list[BizTicketBatch]:
+        stmt = select(BizTicketBatch).where(BizTicketBatch.is_deleted == 0)
+        if status:
+            stmt = stmt.where(BizTicketBatch.status == status)
+        stmt = stmt.order_by(BizTicketBatch.window_start.desc()).limit(limit)
+        return list((await self.db.execute(stmt)).scalars())
+
+    async def count_batches(self, status: str) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(BizTicketBatch)
+            .where(BizTicketBatch.status == status, BizTicketBatch.is_deleted == 0)
+        )
+        return (await self.db.execute(stmt)).scalar_one()
+
+    async def tickets_of_batch(self, batch_id: int) -> list[BizTicket]:
+        stmt = select(BizTicket).where(BizTicket.batch_id == batch_id, BizTicket.is_deleted == 0)
+        return list((await self.db.execute(stmt)).scalars())
+
+    async def pending_without_batch(self) -> list[BizTicket]:
+        stmt = select(BizTicket).where(
+            BizTicket.is_deleted == 0,
+            BizTicket.status == "pending",
+            BizTicket.batch_id.is_(None),
+        )
+        return list((await self.db.execute(stmt)).scalars())
+
+    async def next_batch_no(self, prefix: str) -> str:
+        stmt = (
+            select(BizTicketBatch.batch_no)
+            .where(BizTicketBatch.batch_no.like(f"{prefix}%"))
+            .order_by(BizTicketBatch.batch_no.desc())
+            .limit(1)
+        )
+        last = (await self.db.execute(stmt)).scalar_one_or_none()
+        seq = int(last.rsplit("-", 1)[1]) + 1 if last else 1
+        return f"{prefix}{seq:04d}"
+
+    def touch(self, ticket: BizTicket, *, status: str | None = None) -> None:
+        """状态流转的唯一写入口：只改 status/closed_at，业务字段由调用点显式赋值。"""
+        if status is not None:
+            ticket.status = status
+            if status == "closed":
+                ticket.closed_at = datetime.now()
+
+    async def list_assignees(self, role_codes: list[str]) -> list[tuple[SysUser, SysRole]]:
+        """可指派人员：分派台要选处理人，但不该为了这个给一线开 system:user 权限。"""
+        stmt = (
+            select(SysUser, SysRole)
+            .join(SysRole, SysRole.id == SysUser.role_id)
+            .where(
+                SysUser.is_deleted == 0,
+                SysUser.status == 1,
+                SysRole.code.in_(role_codes),
+            )
+            .order_by(SysRole.id, SysUser.id)
+        )
+        return [(row[0], row[1]) for row in (await self.db.execute(stmt)).all()]

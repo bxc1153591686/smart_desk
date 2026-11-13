@@ -50,7 +50,7 @@ def _encode(payload: dict[str, Any]) -> str:
 
 
 def create_access_token(
-    *, user_id: int, username: str, role_code: str, perms: list[str]
+    *, user_id: int, username: str, name: str, role_code: str, perms: list[str]
 ) -> tuple[str, int]:
     """返回 (token, 有效期秒数)。前端用 expires_in 做「即将过期」提示。"""
     now = datetime.now(UTC)
@@ -59,6 +59,8 @@ def create_access_token(
         "sub": str(user_id),  # PyJWT 2.10+ 要求 sub 为字符串
         "typ": "access",
         "username": username,
+        # 姓名放 token 里：写事件/审计要留操作人姓名快照，避免每次写操作多查一次用户表
+        "name": name,
         "role": role_code,
         "perms": perms,
         "iat": int(now.timestamp()),

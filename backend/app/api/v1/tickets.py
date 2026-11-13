@@ -1,0 +1,170 @@
+"""工单接口：分派台 + 二线复核。
+
+权限划分刻意做成两条：
+- ticket:assign → 分派台（创建/推荐/采纳/改派/回复/批量确认）
+- ticket:review → 二线复核（有效性回填）
+一线只有 assign、二线只有 review（见种子矩阵），所以"自己提的候选自己批"在接口层就不成立。
+"""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query, Request
+
+from app.core.deps import CurrentUser, DbSession, require_permission
+from app.core.response import ApiResponse, PageResult
+from app.schemas.ticket import (
+    AdoptIn,
+    AssigneeOut,
+    BatchConfirmIn,
+    BatchOut,
+    EffectivenessIn,
+    RecommendOut,
+    ReplyIn,
+    TicketCreateIn,
+    TicketDetailOut,
+    TicketOut,
+    TicketStatsOut,
+    TicketUpdateIn,
+)
+from app.services.ticket_service import TicketService
+from app.utils.pagination import PageDep
+from app.utils.request import client_ip
+
+router = APIRouter(prefix="/tickets", tags=["工单"])
+
+CanView = Annotated[CurrentUser, Depends(require_permission("ticket:view"))]
+CanAssign = Annotated[CurrentUser, Depends(require_permission("ticket:assign"))]
+CanReview = Annotated[CurrentUser, Depends(require_permission("ticket:review"))]
+
+
+@router.get("", summary="工单分页列表")
+async def list_tickets(
+    db: DbSession,
+    _: CanView,
+    page: PageDep,
+    status: Annotated[str | None, Query(description="pending/assigned/…")] = None,
+    group_code: Annotated[str | None, Query(description="专业组编码")] = None,
+    keyword: Annotated[str | None, Query(description="标题或工单号模糊")] = None,
+    is_permission: Annotated[int | None, Query(ge=0, le=1)] = None,
+    campus: Annotated[str | None, Query()] = None,
+    batch_id: Annotated[int | None, Query()] = None,
+) -> ApiResponse[PageResult[TicketOut]]:
+    items, total = await TicketService(db).list_tickets(
+        offset=page.offset,
+        limit=page.limit,
+        status=status,
+        group_code=group_code,
+        keyword=keyword,
+        is_permission=is_permission,
+        campus=campus,
+        batch_id=batch_id,
+    )
+    return ApiResponse.ok(
+        PageResult(items=items, total=total, page=page.page, page_size=page.page_size)
+    )
+
+
+@router.get("/stats", summary="分派台顶部统计")
+async def stats(db: DbSession, _: CanView) -> ApiResponse[TicketStatsOut]:
+    return ApiResponse.ok(await TicketService(db).stats())
+
+
+@router.get("/batches", summary="同源批次列表")
+async def list_batches(
+    db: DbSession,
+    _: CanAssign,
+    status: Annotated[Literal["candidate", "confirmed", "dismissed"] | None, Query()] = None,
+) -> ApiResponse[list[BatchOut]]:
+    return ApiResponse.ok(await TicketService(db).list_batches(status))
+
+
+@router.post("/batches/scan", summary="扫描同源批次（只产候选，不自动合并）")
+async def scan_batches(
+    db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[list[BatchOut]]:
+    return ApiResponse.ok(await TicketService(db).scan_batches(user, client_ip(request)))
+
+
+@router.post("/batches/confirm", summary="批量合并确认【人工确认点】")
+async def confirm_batch(
+    data: BatchConfirmIn, db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[BatchOut]:
+    return ApiResponse.ok(await TicketService(db).confirm_batch(data, user, client_ip(request)))
+
+
+@router.get("/assignees", summary="可指派人员（分派台选人用）")
+async def list_assignees(
+    db: DbSession,
+    _: CanAssign,
+    role_code: Annotated[str | None, Query(description="限定角色，如 secondline")] = None,
+) -> ApiResponse[list[AssigneeOut]]:
+    return ApiResponse.ok(await TicketService(db).assignees(role_code))
+
+
+@router.get("/{ticket_id}", summary="工单详情（含事件流）")
+async def get_ticket(ticket_id: int, db: DbSession, _: CanView) -> ApiResponse[TicketDetailOut]:
+    return ApiResponse.ok(await TicketService(db).get_ticket(ticket_id))
+
+
+@router.post("", summary="新建工单（一线代录）")
+async def create_ticket(
+    data: TicketCreateIn, db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(await TicketService(db).create(data, user, client_ip(request)))
+
+
+@router.put("/{ticket_id}", summary="修改工单（仅未分派/已分派）")
+async def update_ticket(
+    ticket_id: int,
+    data: TicketUpdateIn,
+    db: DbSession,
+    user: CanAssign,
+    request: Request,
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(await TicketService(db).update(ticket_id, data, user, client_ip(request)))
+
+
+@router.post("/{ticket_id}/recommend", summary="分派建议（规则基线 + 历史方案）")
+async def recommend(
+    ticket_id: int, db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[RecommendOut]:
+    return ApiResponse.ok(await TicketService(db).recommend(ticket_id, user, client_ip(request)))
+
+
+@router.post("/{ticket_id}/adopt", summary="采纳 / 改派【人工确认点】")
+async def adopt(
+    ticket_id: int, data: AdoptIn, db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(await TicketService(db).adopt(ticket_id, data, user, client_ip(request)))
+
+
+@router.post("/{ticket_id}/start", summary="开始处理")
+async def start(
+    ticket_id: int, db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(await TicketService(db).start(ticket_id, user, client_ip(request)))
+
+
+@router.post("/{ticket_id}/reply", summary="按历史方案回复")
+async def reply(
+    ticket_id: int, data: ReplyIn, db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(await TicketService(db).reply(ticket_id, data, user, client_ip(request)))
+
+
+@router.post("/{ticket_id}/submit-review", summary="提交二线复核")
+async def submit_review(
+    ticket_id: int, db: DbSession, user: CanAssign, request: Request
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(
+        await TicketService(db).submit_review(ticket_id, user, client_ip(request))
+    )
+
+
+@router.post("/{ticket_id}/effectiveness", summary="二线有效性回填【人工确认点】")
+async def effectiveness(
+    ticket_id: int, data: EffectivenessIn, db: DbSession, user: CanReview, request: Request
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(
+        await TicketService(db).effectiveness(ticket_id, data, user, client_ip(request))
+    )
