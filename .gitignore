@@ -9,6 +9,7 @@ chroma_data/
 
 # 前端依赖
 node_modules/
+frontend/dist/
 
 # Python 缓存与虚拟环境
 __pycache__/

@@ -1,0 +1,70 @@
+/**
+ * 设计 token：颜色/圆角/间距/尺寸只在这里定义，组件里不写裸色值。
+ * 主色取"制造蓝"，与 IT 服务台的工单/设备语义一致，也避免和 Element 默认蓝撞。
+ */
+:root {
+  --sd-primary: #1f5fd6;
+  --sd-primary-weak: #eaf1ff;
+  --sd-bg: #f5f7fa;
+  --sd-panel: #ffffff;
+  --sd-border: #e4e8ef;
+  --sd-text: #1f2733;
+  --sd-text-sub: #6b7785;
+  --sd-danger: #d63b3b;
+  --sd-success: #1f9d55;
+  --sd-radius: 8px;
+  --sd-radius-lg: 12px;
+  --sd-gap: 16px;
+  --sd-header-h: 56px;
+  --sd-aside-w: 216px;
+  --sd-aside-w-collapsed: 64px;
+  --sd-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px rgba(16, 24, 40, 0.06);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--sd-bg);
+  color: var(--sd-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei',
+    sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 页面通用容器：各业务页统一用它，避免每个页面自己写 padding */
+.sd-page {
+  padding: var(--sd-gap);
+  height: 100%;
+  overflow: auto;
+}
+
+.sd-card {
+  background: var(--sd-panel);
+  border: 1px solid var(--sd-border);
+  border-radius: var(--sd-radius-lg);
+  box-shadow: var(--sd-shadow);
+}
+
+.sd-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.sd-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}

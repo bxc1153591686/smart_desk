@@ -1,0 +1,107 @@
+/**
+ * 统一请求层：把后端的 {code,msg,data} 契约消化在这里，业务代码只拿 data。
+ *
+ * 无感刷新（设计要求的双 token）：
+ * access 过期时后端返回 HTTP 401 + code=1002，这里挂起当前请求、只发一次 refresh，
+ * 成功后把挂起的请求全部重放；刷新失败才清 token 并跳登录。
+ * 并发场景必须"只发一次"——否则 5 个并发请求会同时刷新，refresh token 互相踩。
+ */
+
+import axios, { AxiosError, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
+import { ElMessage } from 'element-plus'
+
+import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/utils/auth'
+import type { ApiResponse, TokenPayload } from './types'
+
+const BASE_URL = '/api/v1'
+
+type RetriableConfig = InternalAxiosRequestConfig & { _retried?: boolean }
+
+let unauthorizedHandler: (() => void) | null = null
+let refreshing: Promise<boolean> | null = null
+
+/** 由 main.ts 注入跳登录动作，避免 request ↔ router ↔ store 循环依赖 */
+export function setUnauthorizedHandler(fn: () => void): void {
+  unauthorizedHandler = fn
+}
+
+function toLogin(): void {
+  clearTokens()
+  unauthorizedHandler?.()
+}
+
+export const http = axios.create({ baseURL: BASE_URL, timeout: 15000 })
+
+http.interceptors.request.use((config) => {
+  const token = getAccessToken()
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  return config
+})
+
+async function refreshToken(): Promise<boolean> {
+  const refresh = getRefreshToken()
+  if (!refresh) return false
+  try {
+    // 用裸 axios：走实例会再进拦截器，刷新失败时可能递归刷新
+    const resp = await axios.post<ApiResponse<TokenPayload>>(`${BASE_URL}/auth/refresh`, {
+      refresh_token: refresh,
+    })
+    const data = resp.data.data
+    if (resp.data.code !== 0 || !data) return false
+    setTokens(data.access_token, data.refresh_token)
+    return true
+  } catch {
+    return false
+  }
+}
+
+http.interceptors.response.use(
+  (resp) => {
+    const body = resp.data as ApiResponse<unknown>
+    // 文件下载等非契约响应直接放行（本阶段没有，留口子比事后改拦截器便宜）
+    if (body === null || typeof body !== 'object' || !('code' in body)) return resp.data
+    if (body.code === 0) return body.data
+    ElMessage.error(body.msg || '请求失败')
+    return Promise.reject(new Error(body.msg))
+  },
+  async (error: AxiosError<ApiResponse<unknown>>) => {
+    const { response, config } = error
+    const cfg = config as RetriableConfig | undefined
+    const body = response?.data
+    const status = response?.status
+
+    const shouldRefresh =
+      status === 401 && (body?.code === 1002 || body?.code === 1001) && cfg && !cfg._retried
+
+    if (shouldRefresh) {
+      refreshing ??= refreshToken().finally(() => {
+        refreshing = null
+      })
+      const ok = await refreshing
+      if (ok && cfg) {
+        cfg._retried = true
+        // 重放：此时 request 拦截器会读到新 token
+        return http.request(cfg)
+      }
+      toLogin()
+      return Promise.reject(new Error('登录已过期'))
+    }
+
+    if (status === 401 || status === 403) {
+      // 403 不跳登录：有权限但越权，提示即可，跳走反而让人不知道发生了什么
+      if (status === 401) toLogin()
+      ElMessage.error(body?.msg || (status === 403 ? '没有操作权限' : '登录已过期'))
+      return Promise.reject(new Error(body?.msg || 'unauthorized'))
+    }
+
+    ElMessage.error(body?.msg || error.message || '网络异常')
+    return Promise.reject(error)
+  },
+)
+
+/** 泛型包装：调用处 `request<T>({ url, method })` 直接拿到 T，不用二次断言 */
+export function request<T>(config: AxiosRequestConfig): Promise<T> {
+  // axios 的 request 第二泛型在不同版本间签名有变动（1.12 起多了 AxiosResponseResult），
+  // 这里统一收敛一次断言，避免每个 api 文件都写 as
+  return http.request(config) as unknown as Promise<T>
+}

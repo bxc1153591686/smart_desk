@@ -37,7 +37,13 @@ cd backend && uv run alembic upgrade head
 
 # 3. 只想先看 SQL 不执行（人工复核用；deploy/sql/02-schema-init.sql 是同一份渲染结果）
 cd backend && uv run alembic upgrade head --sql
+
+# 4. 种子数据：5 个内置角色 + 16 个权限码 + 权限矩阵 + 6 类字典 + 6 个演示账号
+#    （幂等，可重复执行；只重置角色矩阵，不会覆盖已改过的账号密码）
+mysql -uroot -p smartdesk < deploy/sql/03-seed-rbac.sql
 ```
+> 演示账号：`admin / Admin@123`、`supervisor|frontline|secondline|viewer / Smart@123`。
+> 仅限本地演示，共享环境部署前必须改密（登录页的"演示账号"快捷入口同步删除）。
 > 迁移脚本在 `backend/alembic/versions/`，连接串由 `alembic/env.py` 从 `.env` 注入，
 > `alembic.ini` 里的 `sqlalchemy.url` 必须留空（口令不进仓库）。
 > 新增/改表流程：改 `app/models/` → `uv run alembic revision --autogenerate -m "说明"` →
