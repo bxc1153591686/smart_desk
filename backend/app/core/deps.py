@@ -16,9 +16,10 @@ from app.core.config import settings
 
 # pool_pre_ping：MySQL 8 默认 8 小时断连，不 ping 会拿到已失效连接报 2006
 # pool_recycle：与 wait_timeout 对齐，避免长连接被服务端单方面断开
+# echo 用独立开关而不是跟 debug 绑：SQL 全量日志会淹没业务日志，演示时更难看出请求链路
 engine = create_async_engine(
     settings.async_database_url,
-    echo=settings.debug,
+    echo=settings.sql_echo,
     pool_pre_ping=True,
     pool_recycle=3600,
     pool_size=10,

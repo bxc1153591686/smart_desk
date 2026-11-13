@@ -37,7 +37,8 @@ class SysPermission(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
 class SysRolePermission(Base, PkMixin, TimestampMixin):
     __tablename__ = "sys_role_permission"
 
-    role_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    # 不单独建索引：uq_role_perm 的唯一索引以 role_id 为前缀
+    role_id: Mapped[int] = mapped_column(BigInteger)
     permission_id: Mapped[int] = mapped_column(BigInteger, index=True)
 
     __table_args__ = (UniqueConstraint("role_id", "permission_id", name="uq_role_perm"),)

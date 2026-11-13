@@ -3,7 +3,7 @@
 设计说明：
 1. .env 位于仓库根（与 backend/ 同级），因此这里用 parents[3] 反查，避免把工作目录
    当成基准——`uv run` 的 cwd 可能是 backend/ 也可能是仓库根，靠相对路径会飘。
-2. DATABASE_URL 允许写同步驱动（.env.example 里是 pymysql），运行时统一转成 asyncmy。
+2. DATABASE_URL 允许写同步驱动（.env.example 里是 pymysql），运行时统一转成 aiomysql。
    为什么要转：本项目全部 I/O 走 async/await（技术规范），同步驱动会阻塞事件循环。
 """
 
@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     app_port: int = 8000
     api_prefix: str = "/api/v1"
     debug: bool = True
+    sql_echo: bool = False  # 需要看全量 SQL 时临时开，别跟 debug 绑死
 
     # CORS：精确列出前端地址，禁止 ["*"]（生产带凭证时通配符直接失效）
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]

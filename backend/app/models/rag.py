@@ -13,7 +13,6 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     DateTime,
-    Index,
     SmallInteger,
     String,
     Text,
@@ -49,7 +48,8 @@ class RagDocument(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
 class RagChunk(Base, PkMixin):
     __tablename__ = "rag_chunk"
 
-    document_id: Mapped[int] = mapped_column(BigInteger, index=True, comment="文档 id")
+    # 不单独建索引：uq_chunk_doc_index 的唯一索引以 document_id 为前缀，按文档查片段能命中
+    document_id: Mapped[int] = mapped_column(BigInteger, comment="文档 id")
     chunk_index: Mapped[int] = mapped_column(SmallInteger, comment="块序号，从 0 开始")
     content: Mapped[str] = mapped_column(Text, comment="块文本")
     char_start: Mapped[int | None] = mapped_column(comment="原文起始字符偏移")
@@ -62,7 +62,4 @@ class RagChunk(Base, PkMixin):
         DateTime, server_default=func.now(), comment="创建时间"
     )
 
-    __table_args__ = (
-        UniqueConstraint("document_id", "chunk_index", name="uq_chunk_doc_index"),
-        Index("ix_rag_chunk_doc", "document_id"),
-    )
+    __table_args__ = (UniqueConstraint("document_id", "chunk_index", name="uq_chunk_doc_index"),)

@@ -21,7 +21,8 @@ class SysUser(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
     name: Mapped[str] = mapped_column(String(50), comment="姓名，出参必须脱敏")
     employee_no: Mapped[str | None] = mapped_column(String(32), comment="工号，出参必须脱敏")
     password_hash: Mapped[str] = mapped_column(String(100), comment="bcrypt 哈希，禁止明文")
-    role_id: Mapped[int] = mapped_column(BigInteger, index=True, comment="角色 id")
+    # 不单独建索引：ix_sys_user_role_status 以 role_id 为前缀
+    role_id: Mapped[int] = mapped_column(BigInteger, comment="角色 id")
     campus: Mapped[str | None] = mapped_column(String(32), comment="所属园区（3 个）")
     status: Mapped[int] = mapped_column(
         SmallInteger, default=1, server_default="1", comment="1 启用 0 停用"

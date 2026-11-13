@@ -5,6 +5,7 @@
 """
 
 from app.models.base import Base
+from app.models.batch import BizTicketBatch
 from app.models.chat import AiChatMessage, AiChatSession, AiExecRecord
 from app.models.dict import SysDict
 from app.models.eval import BizEvalCase, BizEvalRun
@@ -28,6 +29,7 @@ __all__ = [
     "BizFaqCandidate",
     "BizFaqVersion",
     "BizTicket",
+    "BizTicketBatch",
     "BizTicketEvent",
     "RagChunk",
     "RagDocument",

@@ -27,6 +27,22 @@ cd frontend && npm install
 > <3.14 的交集）。本机系统 `python` 为 3.12.15，仅用于运行 `.codebuddy/hooks/*.py` 钩子
 > （标准库实现，不依赖项目环境）；业务代码一律 `uv run`。
 
+## 数据库初始化（首次）
+```bash
+# 1. 建库（只建库不建表；非破坏性，IF NOT EXISTS）
+mysql -uroot -p < deploy/sql/01-init-database.sql
+
+# 2. 建表（Alembic 迁移，19 张业务表 + alembic_version）
+cd backend && uv run alembic upgrade head
+
+# 3. 只想先看 SQL 不执行（人工复核用；deploy/sql/02-schema-init.sql 是同一份渲染结果）
+cd backend && uv run alembic upgrade head --sql
+```
+> 迁移脚本在 `backend/alembic/versions/`，连接串由 `alembic/env.py` 从 `.env` 注入，
+> `alembic.ini` 里的 `sqlalchemy.url` 必须留空（口令不进仓库）。
+> 新增/改表流程：改 `app/models/` → `uv run alembic revision --autogenerate -m "说明"` →
+> 人工检查生成的脚本 → `upgrade head`。禁止直接手改数据库。
+
 ## 启动步骤
 ```bash
 # 环境变量（仓库根）

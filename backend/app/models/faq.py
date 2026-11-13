@@ -38,7 +38,6 @@ class BizFaqCandidate(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
         String(20),
         default="pending",
         server_default="pending",
-        index=True,
         comment="pending 待复核 / approved 已生效 / rejected 已驳回",
     )
     proposer_id: Mapped[int | None] = mapped_column(BigInteger, comment="起草人（Agent 时 null）")
@@ -52,7 +51,8 @@ class BizFaqCandidate(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
 class BizFaqVersion(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "biz_faq_version"
 
-    doc_key: Mapped[str] = mapped_column(String(64), index=True, comment="FAQ 条目稳定标识")
+    # 不单独建索引：uq_faq_doc_version 的唯一索引以 doc_key 为前缀
+    doc_key: Mapped[str] = mapped_column(String(64), comment="FAQ 条目稳定标识")
     version_no: Mapped[int] = mapped_column(SmallInteger, comment="版本号，只增不减")
     candidate_id: Mapped[int | None] = mapped_column(BigInteger, comment="来源候选 id")
     title: Mapped[str] = mapped_column(String(200), comment="标题快照")

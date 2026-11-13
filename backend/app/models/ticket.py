@@ -35,7 +35,7 @@ class BizTicket(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
     reporter_campus: Mapped[str | None] = mapped_column(String(32), comment="提单园区")
     group_code: Mapped[str] = mapped_column(String(32), index=True, comment="专业组编码（5 组）")
     status: Mapped[str] = mapped_column(
-        String(20), default="pending", server_default="pending", index=True, comment="状态"
+        String(20), default="pending", server_default="pending", comment="状态"
     )
     is_permission: Mapped[int] = mapped_column(
         SmallInteger,

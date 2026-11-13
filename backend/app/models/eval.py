@@ -44,7 +44,7 @@ class BizEvalRun(Base, PkMixin, TimestampMixin):
     __tablename__ = "biz_eval_run"
 
     case_id: Mapped[int] = mapped_column(BigInteger, index=True, comment="用例 id")
-    run_name: Mapped[str] = mapped_column(String(64), index=True, comment="一次批量运行的名称")
+    run_name: Mapped[str] = mapped_column(String(64), comment="一次批量运行的名称")
     hit_chunks: Mapped[int] = mapped_column(
         SmallInteger, default=0, server_default="0", comment="命中片段数"
     )

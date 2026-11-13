@@ -8,6 +8,8 @@
    是否权限类、批次 id、创建/更新时间
 3. 工单事件 biz_ticket_event：id、工单 id、动作（推荐/采纳/改派/回填/关闭）、
    操作人、摘要、创建时间（append-only）
+3.1 工单批次 biz_ticket_batch：批次号、归并指纹、专业组/园区、时间窗起止、工单数、
+   确认状态（待确认/已确认/已忽略）、确认人与确认时间（同源批量合并的落点）
 4. FAQ 候选 biz_faq_candidate / FAQ 版本 biz_faq_version：候选含标题、内容、
    来源事件 ids、状态（待复核/已生效/已驳回）；版本含版本号、生效时间、内容快照
 5. 知识库文档 rag_document / rag_chunk：文档名、格式、状态、chunk 文本与位置

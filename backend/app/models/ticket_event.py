@@ -17,7 +17,8 @@ from app.models.base import Base, PkMixin
 class BizTicketEvent(Base, PkMixin):
     __tablename__ = "biz_ticket_event"
 
-    ticket_id: Mapped[int] = mapped_column(BigInteger, index=True, comment="工单 id")
+    # 不单独建索引：(ticket_id, action) 复合索引已覆盖按工单查事件
+    ticket_id: Mapped[int] = mapped_column(BigInteger, comment="工单 id")
     action: Mapped[str] = mapped_column(
         String(20),
         comment="recommend/adopt/reassign/reply/effectiveness/close/batch_merge",

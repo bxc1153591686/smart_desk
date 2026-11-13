@@ -11,7 +11,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, MetaData, SmallInteger, func
+from sqlalchemy import BigInteger, DateTime, MetaData, SmallInteger, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # 统一约束命名：让 Alembic 生成的迁移可读，也让"找不到索引名"这种排查少一半
@@ -47,4 +47,8 @@ class SoftDeleteMixin:
 
 
 class PkMixin:
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True, comment="主键")
+    # 显式写 BigInteger：MySQL 的 INTEGER 上限 21 亿，工单事件与日志表在高频写入下
+    # 不是不可能撞线；统一 BIGINT 也让所有表的主键类型一致，避免后续关联时类型不匹配。
+    id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=True, comment="主键"
+    )

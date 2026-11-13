@@ -45,7 +45,8 @@ class AiChatSession(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
 class AiChatMessage(Base, PkMixin):
     __tablename__ = "ai_chat_message"
 
-    session_id: Mapped[int] = mapped_column(BigInteger, index=True, comment="会话 id")
+    # session_id 不单独建索引：下面的 (session_id, create_at) 复合索引已能覆盖前缀查询
+    session_id: Mapped[int] = mapped_column(BigInteger, comment="会话 id")
     role: Mapped[str] = mapped_column(String(16), comment="user / assistant / tool / system")
     content: Mapped[str | None] = mapped_column(Text, comment="消息正文")
     tool_name: Mapped[str | None] = mapped_column(String(64), comment="role=tool 时的工具名")
@@ -64,7 +65,8 @@ class AiChatMessage(Base, PkMixin):
 class AiExecRecord(Base, PkMixin):
     __tablename__ = "ai_exec_record"
 
-    agent_id: Mapped[str] = mapped_column(String(32), index=True, comment="智能体标识")
+    # agent_id 同理：由 (agent_id, create_at) 复合索引覆盖
+    agent_id: Mapped[str] = mapped_column(String(32), comment="智能体标识")
     session_id: Mapped[int | None] = mapped_column(BigInteger, index=True, comment="会话 id")
     message_id: Mapped[int | None] = mapped_column(BigInteger, comment="对应回答消息 id")
     model: Mapped[str | None] = mapped_column(String(64), comment="实际调用的模型")
