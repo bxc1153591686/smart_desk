@@ -1,0 +1,86 @@
+"""用户表数据访问：只拼语句、不 commit（事务归 Service）。"""
+
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.role import SysRole
+from app.models.user import SysUser
+
+
+def _not_deleted() -> Select:
+    return select(SysUser).where(SysUser.is_deleted == 0)
+
+
+class UserRepository:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+
+    async def get_by_id(self, user_id: int) -> SysUser | None:
+        stmt = _not_deleted().where(SysUser.id == user_id)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def get_by_username(self, username: str) -> SysUser | None:
+        stmt = _not_deleted().where(SysUser.username == username)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
+
+    async def exists_username(self, username: str, *, exclude_id: int | None = None) -> bool:
+        # 软删除的行也算"占用"：唯一索引在 DB 层不分软删，复用同名会直接撞 1062
+        stmt = select(func.count()).select_from(SysUser).where(SysUser.username == username)
+        if exclude_id is not None:
+            stmt = stmt.where(SysUser.id != exclude_id)
+        return (await self.db.execute(stmt)).scalar_one() > 0
+
+    async def list_page(
+        self,
+        *,
+        offset: int,
+        limit: int,
+        keyword: str | None = None,
+        role_id: int | None = None,
+        status: int | None = None,
+    ) -> tuple[list[tuple[SysUser, str, str]], int]:
+        """返回 [(用户, 角色码, 角色名)] 与总数——列表页要展示角色名，避免前端二次请求。"""
+        conds = [SysUser.is_deleted == 0]
+        if keyword:
+            like = f"%{keyword}%"
+            conds.append(
+                or_(
+                    SysUser.username.like(like),
+                    SysUser.name.like(like),
+                    SysUser.employee_no.like(like),
+                )
+            )
+        if role_id is not None:
+            conds.append(SysUser.role_id == role_id)
+        if status is not None:
+            conds.append(SysUser.status == status)
+
+        base = select(SysUser, SysRole.code, SysRole.name).join(
+            SysRole, SysRole.id == SysUser.role_id
+        )
+        total = (
+            await self.db.execute(select(func.count()).select_from(SysUser).where(*conds))
+        ).scalar_one()
+        rows = (
+            await self.db.execute(
+                base.where(*conds).order_by(SysUser.id.desc()).offset(offset).limit(limit)
+            )
+        ).all()
+        return [(r[0], r[1], r[2]) for r in rows], total
+
+    async def count_active_by_role(self, role_id: int) -> int:
+        # 防止把最后一个可用管理员停用/删除，导致系统再也没人能进系统管理页
+        stmt = (
+            select(func.count())
+            .select_from(SysUser)
+            .where(
+                SysUser.role_id == role_id,
+                SysUser.status == 1,
+                SysUser.is_deleted == 0,
+            )
+        )
+        return (await self.db.execute(stmt)).scalar_one()
+
+    def add(self, user: SysUser) -> SysUser:
+        self.db.add(user)
+        return user
