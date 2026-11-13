@@ -1,0 +1,66 @@
+"""问答评估（biz_eval_case / biz_eval_run）——对齐 ExamPilot 界面与 R-09 口径。
+
+设计要点：
+- 用例里的"最低来源要求"存成两个整数（min_chunks / min_docs），不存自然语言描述：
+  评估要能自动判定"引用是否达标"，存"至少 2 个片段、1 份资料"这种描述没法算。
+- 运行结果与用例分离：同一条用例可跑多次，比对趋势；删除用例不删历史运行（保留证据）。
+"""
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Index,
+    SmallInteger,
+    String,
+    Text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, PkMixin, SoftDeleteMixin, TimestampMixin
+
+
+class BizEvalCase(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
+    __tablename__ = "biz_eval_case"
+
+    question: Mapped[str] = mapped_column(Text, comment="问题")
+    expected_hit: Mapped[str | None] = mapped_column(
+        Text, comment="预期检索到的资料概览/知识点举例"
+    )
+    min_chunks: Mapped[int] = mapped_column(
+        SmallInteger, default=1, server_default="1", comment="最低来源片段数"
+    )
+    min_docs: Mapped[int] = mapped_column(
+        SmallInteger, default=1, server_default="1", comment="最低来源资料数"
+    )
+    category: Mapped[str | None] = mapped_column(String(50), comment="主题，便于分类统计命中率")
+    enabled: Mapped[int] = mapped_column(
+        SmallInteger, default=1, server_default="1", comment="1 启用 0 停用"
+    )
+
+    __table_args__ = (Index("ix_biz_eval_case_enabled_cat", "enabled", "category"),)
+
+
+class BizEvalRun(Base, PkMixin, TimestampMixin):
+    __tablename__ = "biz_eval_run"
+
+    case_id: Mapped[int] = mapped_column(BigInteger, index=True, comment="用例 id")
+    run_name: Mapped[str] = mapped_column(String(64), index=True, comment="一次批量运行的名称")
+    hit_chunks: Mapped[int] = mapped_column(
+        SmallInteger, default=0, server_default="0", comment="命中片段数"
+    )
+    hit_docs: Mapped[int] = mapped_column(
+        SmallInteger, default=0, server_default="0", comment="命中资料数"
+    )
+    answer: Mapped[str | None] = mapped_column(Text, comment="模型回答")
+    citations: Mapped[list | None] = mapped_column(JSON, comment="引用列表：文档名/片段位置/分数")
+    manual_judge: Mapped[str] = mapped_column(
+        String(20),
+        default="pending",
+        server_default="pending",
+        comment="pass 通过 / fail 不通过 / pending 待人工判定",
+    )
+    cost_ms: Mapped[int | None] = mapped_column(comment="耗时（毫秒）")
+    model: Mapped[str | None] = mapped_column(String(64), comment="本次使用的模型")
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+
+    __table_args__ = (Index("ix_biz_eval_run_name_case", "run_name", "case_id"),)
