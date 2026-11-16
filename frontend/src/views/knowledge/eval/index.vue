@@ -271,13 +271,15 @@ function pct(v: number): string {
         <el-table-column prop="question" label="用例 / 问题" min-width="300">
           <template #default="{ row }">
             <div class="q">{{ row.question }}</div>
-            <div v-if="row.expected_hit" class="q-expected">预期：{{ row.expected_hit }}</div>
+            <div v-if="row.expected_hit" class="q-expected" :title="row.expected_hit">
+              预期：{{ row.expected_hit }}
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="最低来源" width="110">
+        <el-table-column label="最低来源" width="132">
           <template #default="{ row }">
             <span v-if="row.min_chunks === 0" class="tag-out">应查不到</span>
-            <span v-else>{{ row.min_chunks }} 片段 / {{ row.min_docs }} 资料</span>
+            <span v-else class="nowrap">{{ row.min_chunks }} 片段 / {{ row.min_docs }} 资料</span>
           </template>
         </el-table-column>
         <el-table-column label="类别" width="96">
@@ -288,10 +290,10 @@ function pct(v: number): string {
             <span v-else class="muted">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="最近运行" width="140">
+        <el-table-column label="最近运行" width="152">
           <template #default="{ row }">
             <template v-if="row.last_run_at">
-              <span class="hit-num">
+              <span class="hit-num nowrap">
                 {{ row.last_hit_chunks }} 片段 / {{ row.last_hit_docs }} 资料
               </span>
               <div class="muted">{{ formatTime(row.last_run_at) }}</div>
@@ -373,12 +375,12 @@ function pct(v: number): string {
               <div class="q-expected">{{ row.category }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="命中" width="110">
+          <el-table-column label="命中" width="132">
             <template #default="{ row }">
               <span v-if="row.min_chunks === 0" class="tag-out">
                 {{ row.insufficient ? '明说没有' : '仍然作答' }}
               </span>
-              <span v-else>{{ row.hit_chunks }} 片段 / {{ row.hit_docs }} 资料</span>
+              <span v-else class="nowrap">{{ row.hit_chunks }} 片段 / {{ row.hit_docs }} 资料</span>
             </template>
           </el-table-column>
           <el-table-column label="自动判定" width="96">
@@ -535,6 +537,11 @@ function pct(v: number): string {
 
 .hit-num {
   font-size: 13px;
+}
+
+/* 表格里"1 片段 / 1 资料"这类短语不该折行：折了以后一列变成两行，行高全乱 */
+.nowrap {
+  white-space: nowrap;
 }
 
 .muted {

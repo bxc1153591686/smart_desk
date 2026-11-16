@@ -147,6 +147,11 @@ function shortDoc(name: string): string {
   return name.replace(/\.(md|txt|pdf)$/i, '')
 }
 
+/** 依据按编号排序展示：库里存的是"首次出现顺序"，但用户看清单时希望 1、2、3 顺次排列 */
+function sortedCites(list: Citation[] | null): Citation[] {
+  return [...(list ?? [])].sort((a, b) => a.no - b.no)
+}
+
 onMounted(async () => {
   const [list, ms] = await Promise.all([chatApi.sessions({ page: 1, page_size: 50 }), chatApi.models()])
   sessions.value = list.items
@@ -250,7 +255,7 @@ onMounted(async () => {
           <div v-if="m.role === 'assistant' && m.citations?.length" class="cites">
             <span class="cites-label">依据</span>
             <span class="cite-chip" @click="openCites(m.citations)">
-              <span v-for="c in m.citations" :key="c.no" class="cite-item">
+              <span v-for="c in sortedCites(m.citations)" :key="c.no" class="cite-item">
                 [{{ c.no }}] {{ shortDoc(c.doc_name) }} #{{ c.chunk_index }}
               </span>
             </span>
