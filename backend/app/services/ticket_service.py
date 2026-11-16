@@ -16,9 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.batch import BizTicketBatch
+from app.models.faq import BizFaqCandidate
 from app.models.ticket import BizTicket
 from app.models.ticket_event import BizTicketEvent
 from app.repositories.dict_repo import DictRepository
+from app.repositories.faq_repo import FaqRepository
 from app.repositories.role_repo import RoleRepository
 from app.repositories.ticket_repo import TicketRepository
 from app.repositories.user_repo import UserRepository
@@ -63,6 +65,7 @@ class TicketService:
         self.users = UserRepository(db)
         self.roles = RoleRepository(db)
         self.dicts = DictRepository(db)
+        self.faqs = FaqRepository(db)
 
     # ------------------------------------------------------------------ 出参转换
     async def _group_map(self) -> dict[str, str]:
@@ -451,6 +454,32 @@ class TicketService:
             detail={"effective": data.effective, "reason": data.reason},
             ip=ip,
         )
+
+        if data.effective and data.faq_candidate:
+            # 只沉淀「确认有效」的处理方案；候选状态一律 pending，生效必须另由 faq:confirm 人工复核
+            await self.db.flush()
+            events = await self.repo.list_events(ticket_id)
+            replies = [e for e in events if e.action == "reply"]
+            self.faqs.add(
+                BizFaqCandidate(
+                    title=ticket.title,
+                    content=(replies[-1].summary if replies else None)
+                    or data.note
+                    or "（原工单未留回复原文，请复核时补全处理方案）",
+                    source_event_ids=[e.id for e in (replies or events[-1:])],
+                    status="pending",
+                    proposer_id=user.id,
+                )
+            )
+            await op_log_service.record(
+                self.db,
+                user,
+                module="faq",
+                action="propose-from-ticket",
+                target=f"ticket:{ticket.ticket_no}",
+                ip=ip,
+            )
+
         await self.db.commit()
         return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
 

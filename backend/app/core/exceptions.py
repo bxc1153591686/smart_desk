@@ -33,6 +33,8 @@ class ErrorCode:
     # 3xxx FAQ
     FAQ_NOT_FOUND = 3001
     FAQ_NOT_CONFIRMED = 3002
+    FAQ_SELF_REVIEW = 3003
+    FAQ_STATUS_ILLEGAL = 3004
     # 4xxx 知识库
     DOC_NOT_FOUND = 4001
     # 6xxx 智能体
