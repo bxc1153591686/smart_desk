@@ -90,6 +90,10 @@ class AiExecRecord(Base, PkMixin):
     langsmith_run_id: Mapped[str | None] = mapped_column(
         String(64), comment="LangSmith run id，在线时回写；离线为 null"
     )
+    trace_spans: Mapped[list | None] = mapped_column(
+        JSON,
+        comment="span 骨架：名称/类型/耗时/状态，不含 prompt 与入参出参（决策内容只在 LangSmith）",
+    )
     error_msg: Mapped[str | None] = mapped_column(String(500), comment="失败原因（只存受控文案）")
     create_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), comment="创建时间（只增不改）"

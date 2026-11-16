@@ -86,6 +86,15 @@ class Settings(BaseSettings):
     langsmith_endpoint: str = "https://apac.api.smith.langchain.com"
     langsmith_api_key: str = ""
     langsmith_project: str = "smartdesk"
+    # 项目页地址（形如 https://apac.smith.langchain.com/o/<org>/projects/p/<project>）：
+    # 运行台的 trace 跳转靠它拼 run 链接；留空则只显示 run id，不拼假链接
+    langsmith_project_url: str = ""
+
+    # ---- 智能体执行边界（agent_spec A-06）----
+    # 连续工具调用上限：到顶自动停，不再问模型"还要不要继续"——模型被追问往往会再编一步
+    agent_max_tool_calls: int = 5
+    # 单次运行的总超时（秒）：ReAct 循环里每步都有模型调用，没有总闸会拖到前端超时
+    agent_timeout: float = 120.0
 
     @property
     def async_database_url(self) -> str:

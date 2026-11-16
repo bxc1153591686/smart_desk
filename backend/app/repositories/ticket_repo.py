@@ -33,6 +33,7 @@ class TicketRepository:
         status: str | None = None,
         group_code: str | None = None,
         keyword: str | None = None,
+        keywords: list[str] | None = None,
         is_permission: int | None = None,
         campus: str | None = None,
         batch_id: int | None = None,
@@ -51,6 +52,15 @@ class TicketRepository:
         if keyword:
             like = f"%{keyword}%"
             conds.append(or_(BizTicket.title.like(like), BizTicket.ticket_no.like(like)))
+        # 多词 OR：智能体给出的关键词常是"打印机 脱机"这种组合，整串 LIKE 会 0 命中
+        if keywords:
+            likes = [f"%{w}%" for w in keywords]
+            conds.append(
+                or_(
+                    *[BizTicket.title.like(x) for x in likes],
+                    *[BizTicket.ticket_no.like(x) for x in likes],
+                )
+            )
 
         total = (
             await self.db.execute(select(func.count()).select_from(BizTicket).where(*conds))

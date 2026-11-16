@@ -4,6 +4,7 @@
 新增模型文件后必须在此追加一行，这是唯一容易漏的地方。
 """
 
+from app.models.agent_config import AiAgentConfig
 from app.models.base import Base
 from app.models.batch import BizTicketBatch
 from app.models.chat import AiChatMessage, AiChatSession, AiExecRecord
@@ -19,6 +20,7 @@ from app.models.ticket_event import BizTicketEvent
 from app.models.user import SysUser
 
 __all__ = [
+    "AiAgentConfig",
     "AiChatMessage",
     "AiChatSession",
     "AiExecRecord",

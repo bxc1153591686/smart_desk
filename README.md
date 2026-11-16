@@ -67,6 +67,35 @@ uv run ruff check . && uv run ruff format --check .
 npm run dev
 ```
 
+## 智能体平台（S8）
+
+```bash
+# 智能体运营配置 + 补充模型清单（幂等；INSERT IGNORE，不覆盖已改过的提示词）
+cd backend && uv run alembic upgrade head        # 建 ai_agent_config、ai_exec_record 加 trace_spans
+# 再执行 deploy/sql/05-seed-agents.sql
+```
+
+- **5 个智能体**：分派推荐（ReAct）/ FAQ 候选整理（Plan & Execute）/ 服务台总入口（Router + Skill）/
+  知识问答（RAG）/ 周报分析（LangGraph）。架构、工具、确认点、流程图在
+  `backend/app/agents/registry.py`——那是代码事实；`ai_agent_config` 只存启停、提示词、模型与温度，
+  运营改提示词不发版，改架构必须发版。
+- **工具契约**：`rag_search` / `ticket_query` / `ticket_batch_group` / `faq_propose` / `builtin_stats`。
+  调用顺序是**工具归属 → 权限码 → 参数（含 reason）→ handler**：少一次校验就是越权。
+  `reason` 必填——它不给人看，是让 trace 里每一步都带"为什么调这个工具"。
+- **写工具只产草稿**：`faq_propose` 返回 `need_confirm=true` 的草稿，不落库；落库只走 REST，
+  确认动作必须有人点一次（A-05 / C-04）。
+- **执行边界**：连续工具调用上限 5 次，到顶后不再给工具、只让模型用已有观察收口
+  （直接掐断会丢掉已查到的信息）；工具失败如实回"系统不可用"，不装成功。
+- **可观测**：每次运行写 `ai_exec_record`（模型/耗时/工具次数/步数/状态/`langsmith_run_id`）。
+  决策内容只在 LangSmith（APAC），本地只存 span 骨架（名称/类型/耗时/状态）。
+  span 命名：`agent:<id>` → `llm:<用途>` / `tool:<name>` / `skill:<name>`，LangGraph 节点名即步骤名。
+  未配 `LANGSMITH_API_KEY` 时 `run_id` 为空、页面显示"未接入"，不生成假 id。
+- **模型服务**：`/api/v1/models` 增删改查 + 设默认 + 连通性测试。密钥只存**环境变量名**
+  （`api_key_env`），运行时从 `.env` 取；默认模型全局唯一由 Service 保证，默认模型与
+  被智能体引用的模型不可删。测试按真实调用路径打一次最小请求，测出来的"可用"才等于"能用"。
+- **权限**：`agent:run`（跑与看记录，一线也有）、`agent:manage`（改启停与提示词）、
+  `model:manage`（模型配置与测试，测试接口也挂它，避免变成任意 URL 探测口）。
+
 ## 知识问答与评估（S7）
 
 ```bash

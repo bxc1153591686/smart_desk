@@ -1,0 +1,519 @@
+"""工具契约：权限 → 参数 → handler 三段校验（agent_spec 的工具表）。
+
+## 为什么 reason 必填
+
+它不是给用户看的，是为了让 trace 里每一步都带"为什么调这个工具"。没有它，trace
+只剩入参出参，回头看只能猜"当时为什么先查工单而不是先检索知识库"——而这恰恰是
+评审会问的第一个问题。
+
+## 为什么写工具不落库
+
+`faq_propose` 只返回草稿 + `need_confirm`，真正写库只走 REST（POST /faq/candidates）。
+"智能体能写"和"智能体能自动写"是两件事，后者是红线（A-05 / C-04）。写工具在这里
+返回的是一份待确认的草稿，落库前必须有人点一次。
+
+## MCP 的位置
+
+`deploy` 记录目标部署形态：`inproc` 是进程内函数，`mcp` 是阶段三要拆成 FastMCP Server
+的那两个（ticket_query / faq_propose）。当前阶段二者都走进程内实现，编排页会照实
+标注"MCP 待接入"，不假装已经拆出去了——服务没起却标"已部署"是最容易被现场问穿的。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import CurrentUser
+from app.core.exceptions import BizException, ErrorCode
+from app.models.ticket import BizTicket
+from app.repositories.dict_repo import DictRepository
+from app.repositories.ticket_repo import TicketRepository
+from app.services import ticket_rules
+from app.services.kb_service import KbService
+from app.services.ticket_service import STATUS_LABEL
+
+# 单个工具回给模型的正文上限：超了会挤掉真正的指令，也可能让下一轮直接超上下文
+_MAX_CHARS = 1200
+
+
+@dataclass(frozen=True, slots=True)
+class Param:
+    name: str
+    type: str
+    required: bool
+    desc: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    name: str
+    label: str
+    permission: str
+    readonly: bool
+    deploy: Literal["inproc", "mcp"]
+    description: str
+    params: tuple[Param, ...]
+
+    def schema(self) -> dict[str, Any]:
+        """OpenAI / DashScope 通用的 tools 结构。"""
+        props: dict[str, Any] = {}
+        for p in self.params:
+            item: dict[str, Any] = {"type": p.type, "description": p.desc}
+            if p.type == "array":
+                item["items"] = {"type": "integer"}
+            props[p.name] = item
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": {
+                    "type": "object",
+                    "properties": props,
+                    "required": [p.name for p in self.params if p.required],
+                },
+            },
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "label": self.label,
+            "permission": self.permission,
+            "readonly": self.readonly,
+            "deploy": self.deploy,
+            "deploy_label": "进程内" if self.deploy == "inproc" else "MCP（阶段三接入）",
+            "description": self.description,
+            "params": [
+                {"name": p.name, "type": p.type, "required": p.required, "desc": p.desc}
+                for p in self.params
+            ],
+        }
+
+
+_REASON = Param("reason", "string", True, "为什么调用这个工具（一句话，写进 trace）")
+
+TOOLS: dict[str, ToolSpec] = {
+    "rag_search": ToolSpec(
+        name="rag_search",
+        label="知识库检索",
+        permission="kb:chat",
+        readonly=True,
+        deploy="inproc",
+        description="在企业知识库中检索与问题相关的片段，返回出处与相关度。涉及操作步骤、制度、时限时必须先查。",
+        params=(
+            Param("query", "string", True, "检索语句，用业务词而非口语"),
+            Param("top_k", "integer", False, "返回片段数，默认 5，上限 8"),
+            _REASON,
+        ),
+    ),
+    "ticket_query": ToolSpec(
+        name="ticket_query",
+        label="工单台账查询",
+        permission="ticket:query",
+        readonly=True,
+        deploy="mcp",
+        description=(
+            "按关键词/组/状态/批次查工单，返回单号、标题、状态与最后回复摘要。"
+            "关键词用最短业务词（「打印机」「VPN」），不要写整句或带楼层；0 条时去掉修饰词重试。"
+        ),
+        params=(
+            Param("keyword", "string", False, "标题或单号关键词，短词优先"),
+            Param("group", "string", False, "专业组编码：desk/network/app/account/hardware"),
+            Param(
+                "status",
+                "string",
+                False,
+                "状态：pending/assigned/processing/replied/reviewing/closed",
+            ),
+            Param("batch_id", "integer", False, "批次 id"),
+            Param("limit", "integer", False, "返回条数，默认 8，上限 20"),
+            _REASON,
+        ),
+    ),
+    "ticket_batch_group": ToolSpec(
+        name="ticket_batch_group",
+        label="同源批次检查",
+        permission="ticket:query",
+        readonly=True,
+        deploy="inproc",
+        description="扫描未分派工单，按「专业组+园区+标题关键词」找出可归并的同源组，返回组内单号。",
+        params=(
+            Param("max_groups", "integer", False, "返回组数，默认 5"),
+            _REASON,
+        ),
+    ),
+    "faq_propose": ToolSpec(
+        name="faq_propose",
+        label="FAQ 候选提交",
+        permission="faq:propose",
+        readonly=False,
+        deploy="mcp",
+        description=(
+            "提交一条 FAQ 候选草稿。写操作：只生成待人工确认的草稿，不直接生效、不直接入库。"
+        ),
+        params=(
+            Param("title", "string", True, "条目标题：现象 + 对象"),
+            Param("content", "string", True, "正文：现象/排查/处理/验证四段"),
+            Param("source_event_ids", "array", False, "来源工单事件 id 列表"),
+            _REASON,
+        ),
+    ),
+    "builtin_stats": ToolSpec(
+        name="builtin_stats",
+        label="台账统计（内置）",
+        permission="ticket:view",
+        readonly=True,
+        deploy="inproc",
+        description="按状态与专业组统计工单量、权限类占比、待复核数。周报取数用，数字直接来自聚合查询。",
+        params=(
+            Param("days", "integer", False, "统计窗口（天），默认 7；只影响「近 N 天新增」口径"),
+            _REASON,
+        ),
+    ),
+}
+
+# 工具 → 允许调用它的智能体（校验"声明的工具"与"实际调用"一致，防越界）
+AGENT_TOOLS: dict[str, tuple[str, ...]] = {
+    "dispatch": ("ticket_query", "rag_search", "ticket_batch_group"),
+    "faq_draft": ("ticket_query", "rag_search", "faq_propose"),
+    "rag_qa": ("rag_search",),
+    "weekly": ("ticket_query", "rag_search", "builtin_stats"),
+    "router": (),
+}
+
+
+@dataclass(slots=True)
+class ToolResult:
+    name: str
+    readonly: bool
+    ok: bool = True
+    summary: str = ""
+    data: Any = None
+    need_confirm: bool = False
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "readonly": self.readonly,
+            "ok": self.ok,
+            "summary": self.summary,
+            "need_confirm": self.need_confirm,
+            "error": self.error,
+        }
+
+
+async def call_tool(
+    name: str,
+    args: dict[str, Any],
+    *,
+    agent_id: str,
+    user: CurrentUser,
+    db: AsyncSession,
+) -> ToolResult:
+    """三段校验：工具是否属于该智能体 → 权限 → 参数（含 reason）→ handler。"""
+    spec = TOOLS.get(name)
+    if spec is None:
+        return ToolResult(name=name, readonly=True, ok=False, error=f"未注册的工具：{name}")
+
+    if name not in AGENT_TOOLS.get(agent_id, ()):
+        return ToolResult(
+            name=name,
+            readonly=spec.readonly,
+            ok=False,
+            error=f"智能体 {agent_id} 未绑定工具 {name}",
+        )
+
+    if not user.has(spec.permission):
+        return ToolResult(
+            name=name,
+            readonly=spec.readonly,
+            ok=False,
+            error=f"缺少权限 {spec.permission}，本次调用被拒绝（工具调用同样受权限矩阵约束）",
+        )
+
+    if "_raw" in args:
+        return ToolResult(
+            name=name,
+            readonly=spec.readonly,
+            ok=False,
+            error="工具入参不是合法 JSON，请重新输出参数",
+        )
+
+    missing = [
+        p.name for p in spec.params if p.required and not str(args.get(p.name) or "").strip()
+    ]
+    if missing:
+        # reason 单独说清楚：这是契约要求，不是"少填了个字段"
+        if "reason" in missing:
+            return ToolResult(
+                name=name,
+                readonly=spec.readonly,
+                ok=False,
+                error="调用被拒绝：缺少 reason。请说明为什么需要调用它（会写进 trace）",
+            )
+        return ToolResult(
+            name=name,
+            readonly=spec.readonly,
+            ok=False,
+            error=f"调用被拒绝：缺少必填参数 {', '.join(missing)}",
+        )
+
+    if not spec.readonly:
+        # 写工具：产出待确认草稿，不落库（确认动作只在 REST）
+        return ToolResult(
+            name=name,
+            readonly=False,
+            ok=True,
+            need_confirm=True,
+            summary="已生成 FAQ 候选草稿，状态：待人工确认。未写入数据库。",
+            data={
+                "title": str(args.get("title") or "")[:120],
+                "content": str(args.get("content") or "")[:_MAX_CHARS],
+                "source_event_ids": args.get("source_event_ids") or [],
+                "confirm_hint": "请在 FAQ 候选复核页提交并复核后生效",
+            },
+        )
+
+    try:
+        handler = _HANDLERS[name]
+        return await handler(args, user, db)
+    except BizException as exc:
+        return ToolResult(name=name, readonly=spec.readonly, ok=False, error=exc.msg)
+    except Exception as exc:  # noqa: BLE001 - 工具失败要老实报"系统不可用"，不能装成功
+        return ToolResult(
+            name=name,
+            readonly=spec.readonly,
+            ok=False,
+            error=f"系统不可用：{type(exc).__name__}",
+        )
+
+
+# ---------------------------------------------------------------- handlers
+async def _rag_search(args: dict[str, Any], _user: CurrentUser, db: AsyncSession) -> ToolResult:
+    top_k = min(int(args.get("top_k") or 5), 8)
+    query = str(args["query"]).strip()
+    out = await KbService(db).search(query, top_k, None)
+    if not out.hits:
+        return ToolResult(
+            name="rag_search",
+            readonly=True,
+            summary="知识库无命中（可能未上传相关文档）",
+            data={"hits": []},
+        )
+    lines = [
+        f"[{i}] {h.doc_name} #{h.chunk_index}（{h.score:.2f}）{h.content[:200]}"
+        for i, h in enumerate(out.hits, start=1)
+    ]
+    summary = "\n".join(lines)[:_MAX_CHARS]
+    return ToolResult(
+        name="rag_search",
+        readonly=True,
+        summary=summary,
+        data={
+            "top_score": round(out.hits[0].score, 3),
+            "hits": [
+                {
+                    "no": i,
+                    "doc_name": h.doc_name,
+                    "chunk_index": h.chunk_index,
+                    "score": round(h.score, 3),
+                    "excerpt": h.content[:160],
+                }
+                for i, h in enumerate(out.hits, start=1)
+            ],
+        },
+    )
+
+
+async def _ticket_query(args: dict[str, Any], _user: CurrentUser, db: AsyncSession) -> ToolResult:
+    limit = min(int(args.get("limit") or 8), 20)
+    keyword = str(args["keyword"]).strip() if args.get("keyword") else None
+    repo = TicketRepository(db)
+    filters: dict[str, Any] = {
+        "offset": 0,
+        "limit": limit,
+        "group_code": (str(args["group"]).strip() if args.get("group") else None),
+        "status": (str(args["status"]).strip() if args.get("status") else None),
+        "batch_id": (int(args["batch_id"]) if args.get("batch_id") else None),
+    }
+    rows, total = await repo.list_page(keyword=keyword, **filters)
+
+    # 整串没命中就按词 OR 再查一次："打印机 脱机" 这种组合整串 LIKE 必然 0 条，
+    # 而用户真正想问的是"打印机"。这是召回问题，不是模型错。
+    if total == 0 and keyword:
+        words = [w for w in re.split(r"[\s,，、/]+", keyword) if len(w) >= 2]
+        if len(words) > 1:
+            rows, total = await repo.list_page(keywords=words, **filters)
+
+    groups = {
+        d.dict_key: d.dict_value for d in await DictRepository(db).list_by_type("ticket_group")
+    }
+    replies = await repo.reply_summaries([t.id for t in rows])
+    lines = [
+        f"{t.ticket_no}｜{t.title}｜{groups.get(t.group_code, t.group_code)}"
+        f"｜{STATUS_LABEL.get(t.status, t.status)}{'｜权限类' if t.is_permission else ''}"
+        f"｜{(replies.get(t.id) or '无回复')[:60]}"
+        for t in rows
+    ]
+    if total == 0:
+        summary = (
+            f"命中 0 张（关键词：{keyword or '无'}）。关键词可能过窄："
+            "请改用更短的业务词（如「打印机」「VPN」「共享盘」）重试，"
+            "或去掉楼层、园区、时间等修饰后再查。"
+        )
+    else:
+        summary = f"命中 {total} 张，返回 {len(rows)} 张：\n" + "\n".join(lines)
+    return ToolResult(
+        name="ticket_query",
+        readonly=True,
+        summary=summary[:_MAX_CHARS],
+        data={
+            "total": total,
+            "items": [
+                {
+                    "ticket_no": t.ticket_no,
+                    "title": t.title,
+                    "group": groups.get(t.group_code, t.group_code),
+                    "status": STATUS_LABEL.get(t.status, t.status),
+                    "is_permission": t.is_permission,
+                    "reply": (replies.get(t.id) or "")[:120],
+                }
+                for t in rows
+            ],
+        },
+    )
+
+
+async def _ticket_batch_group(
+    args: dict[str, Any], _user: CurrentUser, db: AsyncSession
+) -> ToolResult:
+    max_groups = min(int(args.get("max_groups") or 5), 10)
+    repo = TicketRepository(db)
+    pending = await repo.pending_without_batch()
+    buckets: dict[str, list] = {}
+    for t in pending:
+        if t.is_permission == 1:
+            continue  # 权限类逐单处理，红线：不参与合并
+        sig = ticket_rules.source_signature(t.group_code, t.reporter_campus, t.title)
+        buckets.setdefault(sig, []).append(t)
+
+    groups = {
+        d.dict_key: d.dict_value for d in await DictRepository(db).list_by_type("ticket_group")
+    }
+    found = [(sig, ts) for sig, ts in buckets.items() if len(ts) >= 2][:max_groups]
+    if not found:
+        return ToolResult(
+            name="ticket_batch_group",
+            readonly=True,
+            summary="当前没有可归并的同源工单（同组+同园区+同标题关键词且至少 2 张）",
+            data={"groups": []},
+        )
+    lines = [
+        f"{groups.get(ts[0].group_code, ts[0].group_code)}/{ts[0].reporter_campus or '未知园区'}"
+        f"：{len(ts)} 张 —— " + "、".join(t.ticket_no for t in ts)
+        for _, ts in found
+    ]
+    return ToolResult(
+        name="ticket_batch_group",
+        readonly=True,
+        summary="\n".join(lines)[:_MAX_CHARS],
+        data={
+            "groups": [
+                {
+                    "group": groups.get(ts[0].group_code, ts[0].group_code),
+                    "campus": ts[0].reporter_campus,
+                    "count": len(ts),
+                    "ticket_nos": [t.ticket_no for t in ts],
+                }
+                for _, ts in found
+            ]
+        },
+    )
+
+
+async def _builtin_stats(args: dict[str, Any], _user: CurrentUser, db: AsyncSession) -> ToolResult:
+    days = min(int(args.get("days") or 7), 90)
+    since = datetime.now() - timedelta(days=days)
+    alive = (BizTicket.is_deleted == 0,)
+
+    total = (
+        await db.execute(select(func.count()).select_from(BizTicket).where(*alive))
+    ).scalar_one()
+    recent = (
+        await db.execute(
+            select(func.count()).select_from(BizTicket).where(*alive, BizTicket.create_at >= since)
+        )
+    ).scalar_one()
+    perm = (
+        await db.execute(
+            select(func.count()).select_from(BizTicket).where(*alive, BizTicket.is_permission == 1)
+        )
+    ).scalar_one()
+    by_status = (
+        await db.execute(
+            select(BizTicket.status, func.count()).where(*alive).group_by(BizTicket.status)
+        )
+    ).all()
+    by_group = (
+        await db.execute(
+            select(BizTicket.group_code, func.count()).where(*alive).group_by(BizTicket.group_code)
+        )
+    ).all()
+    groups = {
+        d.dict_key: d.dict_value for d in await DictRepository(db).list_by_type("ticket_group")
+    }
+
+    status_txt = "、".join(
+        f"{STATUS_LABEL.get(s, s)} {c}" for s, c in sorted(by_status, key=lambda x: -x[1])
+    )
+    group_txt = "、".join(
+        f"{groups.get(g, g)} {c}" for g, c in sorted(by_group, key=lambda x: -x[1])
+    )
+    return ToolResult(
+        name="builtin_stats",
+        readonly=True,
+        summary=(
+            f"近 {days} 天新增 {recent} 张，累计 {total} 张；权限类 {perm} 张。"
+            f"\n按状态：{status_txt}\n按专业组：{group_txt}"
+        )[:_MAX_CHARS],
+        data={
+            "days": days,
+            "recent": recent,
+            "total": total,
+            "permission": perm,
+            "by_status": {STATUS_LABEL.get(s, s): c for s, c in by_status},
+            "by_group": {groups.get(g, g): c for g, c in by_group},
+        },
+    )
+
+
+_HANDLERS = {
+    "rag_search": _rag_search,
+    "ticket_query": _ticket_query,
+    "ticket_batch_group": _ticket_batch_group,
+    "builtin_stats": _builtin_stats,
+}
+
+
+def schemas_for(agent_id: str) -> list[dict[str, Any]]:
+    """按智能体绑定的工具产出 tools 参数；未注册的名称（如 builtin_stats）跳过。"""
+    return [TOOLS[n].schema() for n in AGENT_TOOLS.get(agent_id, ()) if n in TOOLS]
+
+
+def tools_of(agent_id: str) -> list[dict[str, Any]]:
+    return [TOOLS[n].to_dict() for n in AGENT_TOOLS.get(agent_id, ()) if n in TOOLS]
+
+
+def ensure_tool(name: str) -> ToolSpec:
+    spec = TOOLS.get(name)
+    if spec is None:
+        raise BizException(ErrorCode.PARAM_INVALID, f"未注册的工具：{name}", 400)
+    return spec

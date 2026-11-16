@@ -20,10 +20,11 @@ callback/tool/agent 抽象在这个阶段全是额外的心智负担，而 LangS
 
 from __future__ import annotations
 
+import json
 import logging
 import time
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 import httpx
 
@@ -32,7 +33,19 @@ from app.core.exceptions import BizException, ErrorCode
 
 logger = logging.getLogger(__name__)
 
-LlmMessage = dict[str, str]
+# 消息体不是纯 str→str：带工具调用时 assistant 消息有 tool_calls 数组、tool 消息有 tool_call_id
+LlmMessage = dict[str, Any]
+
+
+def _parse_args(raw: str | None) -> dict[str, Any]:
+    """工具入参 JSON 解析：坏 JSON 不抛错，包成 `_raw` 交给工具层拒绝。"""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"_raw": raw[:500]}
+    return parsed if isinstance(parsed, dict) else {"_value": parsed}
 
 
 @dataclass(slots=True)
@@ -40,6 +53,30 @@ class LlmReply:
     """一次对话的返回值：正文 + 用量 + 耗时，全部要落 ai_exec_record。"""
 
     content: str
+    model: str
+    provider: str
+    token_in: int
+    token_out: int
+    cost_ms: int
+
+
+@dataclass(slots=True)
+class ToolCall:
+    """模型请求的一次工具调用。
+
+    arguments 已解析成 dict；解析失败时塞进 `_raw` 而不是抛错——模型偶发会输出
+    带尾逗号的 JSON，直接失败会让整轮运行白跑，把原文交给工具层报"参数不合法"更可控。
+    """
+
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class LlmToolReply:
+    content: str
+    tool_calls: list[ToolCall]
     model: str
     provider: str
     token_in: int
@@ -58,6 +95,17 @@ class LlmClient(Protocol):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> LlmReply: ...
+
+    async def chat_with_tools(
+        self,
+        messages: list[LlmMessage],
+        tools: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        tool_choice: str = "auto",
+    ) -> LlmToolReply: ...
 
 
 class DashScopeLlm:
@@ -87,20 +135,8 @@ class DashScopeLlm:
         self._timeout = timeout
         self.name = f"dashscope:{model}"
 
-    async def chat(
-        self,
-        messages: list[LlmMessage],
-        *,
-        model: str | None = None,
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-    ) -> LlmReply:
-        payload = {
-            "model": model or self._model,
-            "messages": messages,
-            "temperature": self._temperature if temperature is None else temperature,
-            "max_tokens": self._max_tokens if max_tokens is None else max_tokens,
-        }
+    async def _post(self, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """POST 一次并处理所有失败分支：超时 / 限流 / 非 200 / 空 choices。"""
         started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -127,14 +163,78 @@ class DashScopeLlm:
             )
 
         body = resp.json()
-        choices = body.get("choices") or []
-        if not choices:
+        if not (body.get("choices") or []):
             raise BizException(ErrorCode.MODEL_CALL_FAILED, "模型返回为空，请重试", 502)
-        content = (choices[0].get("message") or {}).get("content") or ""
+        return body, int((time.perf_counter() - started) * 1000)
+
+    async def chat(
+        self,
+        messages: list[LlmMessage],
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> LlmReply:
+        payload = {
+            "model": model or self._model,
+            "messages": messages,
+            "temperature": self._temperature if temperature is None else temperature,
+            "max_tokens": self._max_tokens if max_tokens is None else max_tokens,
+        }
+        body, cost_ms = await self._post(payload)
+        choice = body["choices"][0]
+        content = (choice.get("message") or {}).get("content") or ""
         usage = body.get("usage") or {}
-        cost_ms = int((time.perf_counter() - started) * 1000)
         return LlmReply(
             content=content.strip(),
+            model=body.get("model") or payload["model"],
+            provider=self.provider,
+            token_in=int(usage.get("prompt_tokens") or 0),
+            token_out=int(usage.get("completion_tokens") or 0),
+            cost_ms=cost_ms,
+        )
+
+    async def chat_with_tools(
+        self,
+        messages: list[LlmMessage],
+        tools: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        tool_choice: str = "auto",
+    ) -> LlmToolReply:
+        """带工具的一轮：模型要么给正文，要么给 tool_calls（可能同时给）。
+
+        不做"并行工具调用合并"：服务台场景的工具是串行依赖的（先查工单再归并），
+        并行只会让 reason 与顺序失真，trace 也更难读。
+        """
+        payload: dict[str, Any] = {
+            "model": model or self._model,
+            "messages": messages,
+            "temperature": self._temperature if temperature is None else temperature,
+            "max_tokens": self._max_tokens if max_tokens is None else max_tokens,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice
+        body, cost_ms = await self._post(payload)
+        choice = body["choices"][0]
+        message = choice.get("message") or {}
+        usage = body.get("usage") or {}
+        calls: list[ToolCall] = []
+        for raw in message.get("tool_calls") or []:
+            fn = raw.get("function") or {}
+            calls.append(
+                ToolCall(
+                    id=raw.get("id") or f"call_{len(calls)}",
+                    name=fn.get("name") or "",
+                    arguments=_parse_args(fn.get("arguments")),
+                )
+            )
+        return LlmToolReply(
+            content=(message.get("content") or "").strip(),
+            tool_calls=calls,
             model=body.get("model") or payload["model"],
             provider=self.provider,
             token_in=int(usage.get("prompt_tokens") or 0),
@@ -166,6 +266,52 @@ class StubLlm:
         question = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         return LlmReply(
             content=f"[stub] 针对「{question[:20]}」的占位回答，依据资料 [1]。",
+            model="stub",
+            provider=self.provider,
+            token_in=len(question),
+            token_out=20,
+            cost_ms=1,
+        )
+
+    async def chat_with_tools(
+        self,
+        messages: list[LlmMessage],
+        tools: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        tool_choice: str = "auto",
+    ) -> LlmToolReply:
+        """测试替身：第一轮固定调第一个工具，第二轮把工具结果当回答返回。
+
+        这样 test 里能稳定覆盖"调用→观察→收口"的完整循环，又不依赖外网。
+        """
+        seen_tool = any(m.get("role") == "tool" for m in messages)
+        question = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+        if tools and not seen_tool:
+            name = tools[0]["function"]["name"]
+            return LlmToolReply(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="call_stub_1",
+                        name=name,
+                        arguments={"query": question[:30], "reason": "stub 固定先检索"},
+                    )
+                ],
+                model="stub",
+                provider=self.provider,
+                token_in=len(question),
+                token_out=10,
+                cost_ms=1,
+            )
+        tool_out = next(
+            (m.get("content") or "" for m in reversed(messages) if m.get("role") == "tool"), ""
+        )
+        return LlmToolReply(
+            content=f"[stub] 已调用工具并收口：{tool_out[:40]}",
+            tool_calls=[],
             model="stub",
             provider=self.provider,
             token_in=len(question),
