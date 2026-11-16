@@ -237,7 +237,11 @@ class TicketService:
             await self._ensure_group(data.group_code)
             # 人工改组后要重算 is_permission：改成账号组就必须按权限类走
             ticket.group_code = data.group_code
-            ticket.is_permission = 1 if data.group_code == "account" else ticket.is_permission
+            if data.group_code == "account":
+                ticket.is_permission = 1
+                # 权限类工单不能留在候选批次里走批量确认：那条路径此前没有
+                # "必须二线"校验，改组后会被一线批量派走（红线绕过）。
+                ticket.batch_id = None
             changed["group"] = data.group_code
 
         await op_log_service.record(
@@ -573,6 +577,27 @@ class TicketService:
             batch.confirmed_by = user.id
             batch.confirmed_at = datetime.now()
             batch.note = data.note
+            # 红线补齐：adopt() 已限制权限类工单必须二线，批量确认此前没有这层校验。
+            # 先全量校验再改状态，避免校验到第 2 单时第 1 单已被改掉。
+            for t in tickets:
+                if t.status != "pending" or t.is_permission != 1:
+                    continue
+                if user.role_code == FRONTLINE_ROLE:
+                    raise BizException(
+                        ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                        "权限类工单一线不可批量确认，请转二线处理",
+                    )
+                if assignee is None:
+                    raise BizException(
+                        ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                        "权限类工单必须明确指派给二线工程师",
+                    )
+                role = await self.roles.get_by_id(assignee.role_id)
+                if role is None or role.code != SECOND_LINE_ROLE:
+                    raise BizException(
+                        ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                        "权限类工单必须指派给二线工程师",
+                    )
             for t in tickets:
                 if t.status == "pending":
                     t.status = "assigned"

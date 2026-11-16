@@ -89,6 +89,10 @@ SELECT r.id, p.id FROM sys_role r JOIN sys_permission p
 WHERE r.code = 'viewer' AND p.code IN ('ticket:view', 'kb:chat');
 
 -- ---------------------------------------------------------------- 数据字典（6 类）
+-- 历史种子把 faq_status 的生效态写成 effective，而代码（Literal/Service/前端）全用
+-- approved。旧库里两行并存会让下拉出现一个"点了查不到数据"的选项，先清掉旧键。
+DELETE FROM sys_dict WHERE dict_type = 'faq_status' AND dict_key = 'effective';
+
 INSERT INTO sys_dict (dict_type, dict_key, dict_value, sort, remark, is_deleted)
 VALUES
     -- 专业组（5 个）
@@ -116,7 +120,7 @@ VALUES
     ('campus', 'WEST', '西区园区', 3, NULL, 0),
     -- FAQ 候选状态
     ('faq_status', 'pending',   '待复核', 1, NULL, 0),
-    ('faq_status', 'effective', '已生效', 2, NULL, 0),
+    ('faq_status', 'approved',  '已生效', 2, NULL, 0),
     ('faq_status', 'rejected',  '已驳回', 3, NULL, 0),
     -- 同源批次状态
     ('batch_status', 'candidate', '待确认', 1, NULL, 0),

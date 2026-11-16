@@ -162,7 +162,11 @@ class KbService:
             remark=remark,
         )
         self.repo.add_document(doc)
-        await self.db.flush()
+        # 文档行先单独落库：下面 _ingest 失败时需要 rollback 事务，再把这条 doc
+        # 标记为 failed。若这里只 flush，rollback 会把 INSERT 一起撤销，
+        # _require(doc.id) 必然 404，状态改不了、向量也清不掉。
+        await self.db.commit()
+        await self.db.refresh(doc)
 
         try:
             count = await self._ingest(
@@ -265,7 +269,11 @@ class KbService:
         try:
             count = await self._ingest(doc, pages, size=size, overlap=overlap)
         except Exception:
+            # rollback 只是把开头删掉的旧分块行"复活"；向量已经删了，
+            # 必须把这些行真正删掉并提交，否则 MySQL 有分块、Chroma 没向量，
+            # chunk_count=0 与统计口径自相矛盾。
             await self.db.rollback()
+            await self.repo.delete_chunks(document_id)
             doc = await self._require(document_id)
             doc.status = "failed"
             doc.chunk_count = 0

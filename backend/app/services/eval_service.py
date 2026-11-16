@@ -489,6 +489,10 @@ class EvalService:
 
     @staticmethod
     def _passed(case: BizEvalCase, run: BizEvalRun) -> bool:
+        # 执行失败（模型 429/超时/检索异常）不是模型"正确回答了资料外问题"，
+        # 不能靠 grounded=0 混进通过数，否则命中率虚高、失败被当成功。
+        if run.answer and str(run.answer).startswith("[执行失败]"):
+            return False
         if case.min_chunks <= 0:
             # 资料外：明说没资料才算对；硬答一段哪怕有引用，也是伪造出处
             return bool(run.insufficient) or not run.grounded

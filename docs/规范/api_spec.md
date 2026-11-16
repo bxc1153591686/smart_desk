@@ -12,7 +12,7 @@
 | CRUD | /api/v1/tickets, /tickets/{id} | 工单 CRUD；GET 支持 status/group/keyword 筛选 |
 | POST | /api/v1/tickets/{id}/recommend | 分派推荐 Agent 触发 |
 | POST | /api/v1/tickets/{id}/adopt | 采纳（改派/按历史方案回复）【人工确认点】 |
-| POST | /api/v1/tickets/batch-confirm | 同源批量合并确认【人工确认点】 |
+| POST | /api/v1/tickets/batches/confirm | 同源批量合并确认【人工确认点】（另见 /batches/scan） |
 | POST | /api/v1/tickets/{id}/effectiveness | 二线有效性回填【人工确认点】 |
 | CRUD | /api/v1/faq/candidates, /faq/versions | 候选管理与版本对比 |
 | POST | /api/v1/faq/candidates/{id}/confirm | 候选复核生效【人工确认点】 |
@@ -20,8 +20,8 @@
 | GET | /api/v1/kb/documents/{id}/chunks | 分块预览 |
 | GET | /api/v1/kb/search | 独立检索（返回片段/来源/分数） |
 | DELETE | /api/v1/kb/documents/{id} | 删除并同步向量 |
-| POST | /api/v1/chat/sessions / messages | 会话（含记忆）与提问 |
-| GET | /api/v1/chat/sessions/{id}/history | 会话历史 |
+| POST | /api/v1/chat/sessions；POST /api/v1/chat/ask | 新建会话；提问（检索 → 带引用回答） |
+| GET | /api/v1/chat/sessions/{session_id}/messages | 会话历史（刷新不丢） |
 | POST | /api/v1/agents/{agent_id}/run | 运行智能体（Router 总入口 = /api/v1/agents/router/run） |
 | GET | /api/v1/agents/exec-records/{id} | 执行记录摘要（模型/耗时/工具次数/步骤数）+ `langsmith_run_id` 与 trace 跳转链接；决策步骤在 LangSmith 查看 |
 | CRUD | /api/v1/eval/cases；POST /eval/run | 评估用例管理；运行选中/全部启用用例 |

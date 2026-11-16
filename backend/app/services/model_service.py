@@ -90,6 +90,8 @@ class ModelService:
         self.db.add(row)
         await self.db.flush()
         if data.is_default == 1:
+            if data.enabled != 1:
+                raise BizException(ErrorCode.PARAM_INVALID, "停用的模型不能设为默认", 400)
             await self._set_default(row)
         await op_log_service.record(
             self.db,
@@ -117,7 +119,12 @@ class ModelService:
         row.enabled = data.enabled
         row.extra = data.extra
         row.update_at = datetime.now()
+        # 与 set_default() 同一条规则：默认模型必须可用，否则问答页拿不到模型
+        if row.is_default == 1 and data.enabled != 1:
+            raise BizException(ErrorCode.PARAM_INVALID, "请先切换默认模型，再停用当前默认模型", 400)
         if data.is_default == 1 and row.is_default != 1:
+            if data.enabled != 1:
+                raise BizException(ErrorCode.PARAM_INVALID, "停用的模型不能设为默认", 400)
             await self._set_default(row)
         elif data.is_default == 0:
             row.is_default = 0

@@ -386,16 +386,25 @@ async def _rag_search(args: dict[str, Any], _user: CurrentUser, db: AsyncSession
     top_k = min(int(args.get("top_k") or 5), 8)
     query = str(args["query"]).strip()
     out = await KbService(db).search(query, top_k, None)
-    if not out.hits:
+    # 与 /chat/ask 的 pipeline 用同一道闸：KbService.search 只返回 Top-K，
+    # 低分片段也算 hits。此前工具直接把 0.3 分的片段标成 [1] 依据喂给模型，
+    # 模型会拿它写分派推荐/FAQ 草稿，而同一问题走问答页会得到"资料不足"。
+    min_score = settings.rag_min_score
+    hits = [h for h in out.hits if h.score >= min_score]
+    if not hits:
+        top = round(out.hits[0].score, 3) if out.hits else None
         return ToolResult(
             name="rag_search",
             readonly=True,
-            summary="知识库无命中（可能未上传相关文档）",
-            data={"hits": []},
+            summary=(
+                f"资料不足：检索片段最高相似度 {top}，低于阈值 {min_score:.2f}。"
+                "不得据此作答，请按知识库未覆盖回答。"
+            ),
+            data={"top_score": top, "hits": [], "raw_hit_count": len(out.hits)},
         )
     lines = [
         f"[{i}] {h.doc_name} #{h.chunk_index}（{h.score:.2f}）{h.content[:200]}"
-        for i, h in enumerate(out.hits, start=1)
+        for i, h in enumerate(hits, start=1)
     ]
     summary = "\n".join(lines)[:_MAX_CHARS]
     return ToolResult(
@@ -403,7 +412,7 @@ async def _rag_search(args: dict[str, Any], _user: CurrentUser, db: AsyncSession
         readonly=True,
         summary=summary,
         data={
-            "top_score": round(out.hits[0].score, 3),
+            "top_score": round(hits[0].score, 3),
             "hits": [
                 {
                     "no": i,
@@ -412,7 +421,7 @@ async def _rag_search(args: dict[str, Any], _user: CurrentUser, db: AsyncSession
                     "score": round(h.score, 3),
                     "excerpt": h.content[:160],
                 }
-                for i, h in enumerate(out.hits, start=1)
+                for i, h in enumerate(hits, start=1)
             ],
         },
     )

@@ -10,7 +10,7 @@ import { defineStore } from 'pinia'
 
 import { authApi, type LoginParams } from '@/api/auth'
 import type { UserProfile } from '@/api/types'
-import { clearTokens, getAccessToken, setTokens } from '@/utils/auth'
+import { ACCESS_KEY, clearTokens, getAccessToken, setTokens } from '@/utils/auth'
 
 export const useUserStore = defineStore('user', () => {
   const profile = ref<UserProfile | null>(null)
@@ -33,6 +33,16 @@ export const useUserStore = defineStore('user', () => {
   function logout(): void {
     clearTokens()
     profile.value = null
+  }
+
+  // 另一个标签页登录/退出时，auth.ts 只同步了 token；profile 留在内存里会
+  // 出现"显示的是 A 的姓名和菜单、请求用的却是 B 的 token"。这里跟着重取。
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', (event) => {
+      if (event.key !== ACCESS_KEY) return
+      profile.value = null
+      if (getAccessToken()) void fetchProfile()
+    })
   }
 
   function hasPerm(code: string | string[]): boolean {

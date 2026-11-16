@@ -151,9 +151,9 @@ class AgentService:
             create_at=datetime.now(),
         )
         self.db.add(rec)
-        await self.db.commit()
-        await self.db.refresh(rec)
-
+        # 执行记录与审计必须同事务：先 flush 拿到 rec.id 供审计明细引用，
+        # 最后只 commit 一次。此前两次 commit 会出现"执行记录成功、审计丢失"。
+        await self.db.flush()
         await op_log_service.record(
             self.db,
             user,
@@ -168,6 +168,7 @@ class AgentService:
             ip=ip,
         )
         await self.db.commit()
+        await self.db.refresh(rec)
 
         return AgentRunOut(
             agent_id=agent_id,

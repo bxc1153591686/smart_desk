@@ -9,7 +9,8 @@ import '@/styles/tokens.css'
 
 import App from './App.vue'
 import router from './router'
-import { setUnauthorizedHandler } from '@/api/request'
+import { setTokenRefreshedHandler, setUnauthorizedHandler } from '@/api/request'
+import { useUserStore } from '@/stores/user'
 
 const app = createApp(App)
 app.use(createPinia())
@@ -26,6 +27,11 @@ setUnauthorizedHandler(() => {
   const current = router.currentRoute.value
   if (current.name === 'login') return
   router.replace({ name: 'login', query: { redirect: current.fullPath } })
+})
+
+// 无感刷新换了 token，权限码快照也在里面，重取一次 profile 让菜单与按钮同步
+setTokenRefreshedHandler(() => {
+  void useUserStore().fetchProfile()
 })
 
 app.mount('#app')

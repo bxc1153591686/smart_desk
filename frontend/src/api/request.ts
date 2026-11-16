@@ -18,11 +18,20 @@ const BASE_URL = '/api/v1'
 type RetriableConfig = InternalAxiosRequestConfig & { _retried?: boolean }
 
 let unauthorizedHandler: (() => void) | null = null
+let tokenRefreshedHandler: (() => void) | null = null
 let refreshing: Promise<boolean> | null = null
 
-/** 由 main.ts 注入跳登录动作，避免 request ↔ router ↔ store 循环依赖 */
+/** 由 main.ts 注入跳登录动作，避免 request ↔ router ↺ store 循环依赖 */
 export function setUnauthorizedHandler(fn: () => void): void {
   unauthorizedHandler = fn
+}
+
+/**
+ * 刷新 token 成功后回调：后端会把最新权限码写进新 token，
+ * 前端 profile 也必须跟着重取，否则菜单/按钮仍按旧权限显示。
+ */
+export function setTokenRefreshedHandler(fn: () => void): void {
+  tokenRefreshedHandler = fn
 }
 
 function toLogin(): void {
@@ -49,6 +58,9 @@ async function refreshToken(): Promise<boolean> {
     const data = resp.data.data
     if (resp.data.code !== 0 || !data) return false
     setTokens(data.access_token, data.refresh_token)
+    // 新 token 里是最新权限快照，通知 store 重取 profile；不重取的话
+    // 改过的角色权限要等用户手动 F5 才生效。
+    tokenRefreshedHandler?.()
     return true
   } catch {
     return false
@@ -84,6 +96,7 @@ http.interceptors.response.use(
         return http.request(cfg)
       }
       toLogin()
+      ElMessage.error('登录已过期，请重新登录')
       return Promise.reject(new Error('登录已过期'))
     }
 

@@ -20,8 +20,18 @@ export function usePagination<T>(
     loading.value = true
     try {
       const result = await fetcher(page.value, pageSize.value)
-      rows.value = result.items
-      total.value = result.total
+      // 在末页删掉/处理掉最后一条时，页码不变会拿到空页：表格显示"暂无数据"
+      // 但分页器还停在那页，用户以为数据丢了。这里统一回退一页重载，
+      // 省得每个列表页的删除/回填/采纳回调都要记得调 reset()。
+      if (result.items.length === 0 && page.value > 1 && result.total > 0) {
+        page.value -= 1
+        const prev = await fetcher(page.value, pageSize.value)
+        rows.value = prev.items
+        total.value = prev.total
+      } else {
+        rows.value = result.items
+        total.value = result.total
+      }
     } finally {
       loading.value = false
     }

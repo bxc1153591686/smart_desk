@@ -3,7 +3,7 @@
 
 import { ref } from 'vue'
 
-const ACCESS_KEY = 'smartdesk:access_token'
+export const ACCESS_KEY = 'smartdesk:access_token'
 const REFRESH_KEY = 'smartdesk:refresh_token'
 
 /**
