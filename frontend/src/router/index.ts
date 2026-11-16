@@ -46,7 +46,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'knowledge/chat',
         name: 'kb-chat',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/knowledge/chat/index.vue'),
         meta: { title: '知识问答', icon: 'ChatDotRound', group: '知识问答', permission: 'kb:chat' },
       },
       {
@@ -58,7 +58,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'knowledge/eval',
         name: 'kb-eval',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/knowledge/eval/index.vue'),
         meta: { title: '问答评估', icon: 'DataAnalysis', group: '知识问答', permission: 'eval:run' },
       },
       {
