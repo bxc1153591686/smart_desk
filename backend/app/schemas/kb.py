@@ -1,0 +1,80 @@
+"""知识库出入参。"""
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+
+class KbDocumentOut(BaseModel):
+    id: int
+    doc_name: str
+    file_type: str
+    file_size: int | None = None
+    chunk_count: int = 0
+    chunk_size: int | None = None
+    chunk_overlap: int | None = None
+    status: str
+    remark: str | None = None
+    owner_name: str | None = None
+    create_at: datetime
+
+
+class KbChunkOut(BaseModel):
+    id: int
+    chunk_index: int
+    content: str
+    page_no: int | None = None
+    char_start: int | None = None
+    char_end: int | None = None
+    token_count: int | None = None
+
+
+class KbChunksOut(BaseModel):
+    document: KbDocumentOut
+    chunk_size: int = Field(description="当前生效的分块长度（字符）")
+    chunk_overlap: int
+    items: list[KbChunkOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class KbSearchIn(BaseModel):
+    query: str = Field(min_length=1, max_length=500, description="检索问题")
+    top_k: int = Field(default=5, ge=1, le=20, description="返回片段数")
+    document_ids: list[int] | None = Field(default=None, description="限定文档范围；空表示全库")
+
+
+class KbSearchHit(BaseModel):
+    chunk_id: int
+    document_id: int
+    doc_name: str
+    chunk_index: int
+    page_no: int | None = None
+    score: float = Field(description="余弦相似度，越大越相近；not 概率")
+    content: str
+    citation: str = Field(description="引用标识，如「打印机维护手册.pdf 第3页 #12」")
+
+
+class KbSearchOut(BaseModel):
+    query: str
+    top_k: int
+    hits: list[KbSearchHit] = Field(default_factory=list)
+    took_ms: int = 0
+    embedding: str = Field(description="本次使用的向量模型，换模型结论不可比")
+    note: str | None = Field(default=None, description="无结果时的说明，与调用失败区分")
+
+
+class KbReindexIn(BaseModel):
+    chunk_size: int | None = Field(default=None, ge=100, le=2000)
+    chunk_overlap: int | None = Field(default=None, ge=0, le=500)
+
+
+class KbStatsOut(BaseModel):
+    documents: int
+    ready: int
+    failed: int
+    chunks: int
+    vectors: int
+    collection: str
+    embedding: str

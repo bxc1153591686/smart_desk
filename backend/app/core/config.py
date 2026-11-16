@@ -49,6 +49,24 @@ class Settings(BaseSettings):
     jwt_access_expire_minutes: int = 30
     jwt_refresh_expire_days: int = 7
 
+    # ---- 向量库 / RAG ----
+    chroma_persist_dir: str = "../chroma_data"
+    chroma_collection: str = "smartdesk_kb"
+    # 向量化：默认走 DashScope（在线、1024 维、无需下载模型）；
+    # local 需自行安装 sentence-transformers，stub 仅供测试（无网络时跑通链路）
+    embedding_provider: Literal["dashscope", "local", "stub"] = "dashscope"
+    embedding_model: str = "text-embedding-v4"
+    embedding_dim: int = 1024
+    embedding_batch_size: int = 10  # DashScope 单请求文本条数上限较保守，取 10 稳妥
+    dashscope_api_key: str = ""
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    # 分块：500/100 的理由见 rag/chunker.py 顶部注释（不是随手取的默认值）
+    chunk_size: int = 500
+    chunk_overlap: int = 100
+    rag_top_k: int = 5
+    kb_upload_dir: str = "../storage/kb"
+    kb_max_file_mb: int = 20
+
     # ---- LangSmith（阶段三起使用；APAC 端点缺一不可）----
     langsmith_tracing: bool = False
     langsmith_endpoint: str = "https://apac.api.smith.langchain.com"
@@ -66,6 +84,19 @@ class Settings(BaseSettings):
             f"mysql+aiomysql://{self.mysql_user}:{self.mysql_password}"
             f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_db}?charset=utf8mb4"
         )
+
+    def _resolve(self, raw: str) -> Path:
+        """相对路径一律相对仓库根解析：uvicorn 的 cwd 可能是 backend/，靠 cwd 会写错目录。"""
+        p = Path(raw)
+        return p if p.is_absolute() else (REPO_ROOT / raw).resolve()
+
+    @property
+    def chroma_path(self) -> Path:
+        return self._resolve(self.chroma_persist_dir)
+
+    @property
+    def kb_path(self) -> Path:
+        return self._resolve(self.kb_upload_dir)
 
 
 @lru_cache

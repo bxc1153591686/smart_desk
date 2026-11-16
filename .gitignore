@@ -7,6 +7,9 @@ CODEBUDDY.local.md
 # 向量库持久化目录
 chroma_data/
 
+# 知识库上传的原始文件（体积大且可从演示数据重建）
+storage/
+
 # 前端依赖
 node_modules/
 frontend/dist/

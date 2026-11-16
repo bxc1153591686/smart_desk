@@ -52,7 +52,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'knowledge/docs',
         name: 'kb-docs',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/knowledge/docs/index.vue'),
         meta: { title: '知识库管理', icon: 'Files', group: '知识问答', permission: 'kb:manage' },
       },
       {

@@ -34,6 +34,10 @@ class RagDocument(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
     chunk_count: Mapped[int] = mapped_column(
         SmallInteger, default=0, server_default="0", comment="分块数，删除时核对用"
     )
+    # 记录入库时实际用的分块参数：R-04 要做「分块长度/重叠」对比，事后必须能说清
+    # 每篇文档是按什么参数切的，否则改了默认值就再也复现不出当时的片段
+    chunk_size: Mapped[int | None] = mapped_column(SmallInteger, comment="入库时块长（字符）")
+    chunk_overlap: Mapped[int | None] = mapped_column(SmallInteger, comment="入库时重叠（字符）")
     status: Mapped[str] = mapped_column(
         String(20),
         default="pending",
@@ -52,6 +56,7 @@ class RagChunk(Base, PkMixin):
     document_id: Mapped[int] = mapped_column(BigInteger, comment="文档 id")
     chunk_index: Mapped[int] = mapped_column(SmallInteger, comment="块序号，从 0 开始")
     content: Mapped[str] = mapped_column(Text, comment="块文本")
+    page_no: Mapped[int | None] = mapped_column(SmallInteger, comment="PDF 页码，1 起；md/txt 为空")
     char_start: Mapped[int | None] = mapped_column(comment="原文起始字符偏移")
     char_end: Mapped[int | None] = mapped_column(comment="原文结束字符偏移")
     token_count: Mapped[int | None] = mapped_column(SmallInteger, comment="估算 token 数")

@@ -67,6 +67,19 @@ uv run ruff check . && uv run ruff format --check .
 npm run dev
 ```
 
+## 知识库与向量化（S6）
+```bash
+# 默认 DashScope text-embedding-v4（1024 维），需在 .env 配 DASHSCOPE_API_KEY
+# 完全离线可改 EMBEDDING_PROVIDER=local（需先 uv add sentence-transformers）
+# stub 仅供 APP_ENV=test 使用，禁止用于演示与评估
+
+# 演示语料在 data/seed/kb/，在「知识库管理」页上传即可（md/txt/pdf，≤20MB）
+# 分块默认 500 字 / 100 字重叠，参数理由见 backend/app/rag/chunker.py
+
+# 向量落在 chroma_data/（已 ignore）。换 embedding 模型必须换 CHROMA_COLLECTION
+# 或清空目录重建——维度不一致时服务启动即报错，避免相似度全乱才发现。
+```
+
 ## harness（规则与护栏）
 - 规则入口：`CODEBUDDY.md`（唯一可信源）；本机口径：`CODEBUDDY.local.md`（不提交）
 - 子代理：`.codebuddy/agents/`；技能：`.codebuddy/skills/`；校验命令：`.codebuddy/commands/harness-verify.md`
