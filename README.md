@@ -42,7 +42,9 @@ cd backend && uv run alembic upgrade head --sql
 #    （幂等，可重复执行；只重置角色矩阵，不会覆盖已改过的账号密码）
 mysql -uroot -p smartdesk < deploy/sql/03-seed-rbac.sql
 ```
-> 演示账号：`admin / Admin@123`、`supervisor|frontline|secondline|viewer / Smart@123`。
+> 演示账号：`admin / Admin@123`（种子值）、`supervisor|frontline|secondline|viewer / Smart@123`。
+> 注意：本机演示环境里 admin 的密码在开发过程中已改成 `Admin@123`，重跑 03 脚本不会覆盖它
+> （`INSERT IGNORE` 语义）；新建库则仍是 `Admin@123`，以首次登录的实际值为准。
 > 仅限本地演示，共享环境部署前必须改密（登录页的"演示账号"快捷入口同步删除）。
 > 迁移脚本在 `backend/alembic/versions/`，连接串由 `alembic/env.py` 从 `.env` 注入，
 > `alembic.ini` 里的 `sqlalchemy.url` 必须留空（口令不进仓库）。
@@ -122,10 +124,34 @@ cd backend && uv run alembic upgrade head   # biz_eval_run 加 retrieval_mode/ex
 - **查询改写**：多轮追问先消解指代（"那 Mac 呢" → "Mac 电脑公司 VPN 连不上怎么排查？"），
   改写只用于检索、生成仍用原问句；评估页的「同义扩写」是另一种改写（多问句合并召回）。
   两者失败都退回原问句，note 里写明。
-- **已知局限（如实写）**：当前语料只有 4 篇、20 个片段，16 条用例在三种方式下命中率都是
-  16/16、首位命中都是 100%——命中率已经饱和，看不出差异。可见的差异只有上下文噪声
-  （通过阈值的片段从 5 条降到 3~4 条）。要证明"混合检索更好"，需要扩到 30 篇以上带干扰
-  文档的语料，这是阶段三评估收口的事，不是这里的结论。
+- **已知局限（S11 已量化，结论是否定性的）**：语料扩到 32 篇 / 99 个片段、37 条用例后，
+  三种方式的命中率是 `vector` 37/37、`hybrid` 36/37、`hybrid_rerank` 37/37，首位命中**同为
+  29/31 = 93.5%**——混合检索在本语料上**没有可测收益**，连错误码组（BM25 的设计目标场景）
+  也是 5/5 全过。可见差异只有三处：#20 靠字面匹配修好首位命中、#24 因 RRF 只按名次融合
+  被 BM25 噪声挤掉过阈值片段（重排可修回）、#8/#14 属文档层面歧义。逐条分析、复现命令与
+  为什么不调参凑数，见 [`docs/05-检索评估与语料规模.md`](docs/05-检索评估与语料规模.md)。
+  默认仍用 `hybrid_rerank` 的依据不是"更好"，而是**融合与重排成对使用**时不会出现 #24
+  那种退化；单用 `hybrid` 是半成品。
+
+## 语料扩容与评估收口（S11）
+
+```bash
+# 1) 语料：32 篇 / 99 个片段（24 篇新 IT 主题 + 4 篇主题相邻的干扰文档）
+cd backend && uv run python -m app.cli.seed_kb          # 幂等；--replace 重建同篇
+# 2) 用例：37 条（直答 15 / 改写 2 / 难例 9 / 错误码 5 / 资料外 6）
+mysql -uroot -p smartdesk < deploy/sql/07-seed-eval-corpus-expand.sql   # 回填 expected_doc + 16 条
+mysql -uroot -p smartdesk < deploy/sql/08-seed-eval-code-cases.sql      # 错误码组 5 条
+# 3) 三批对比运行（评估页「运行记录 → 对比选中」，或 POST /eval/run 指定 retrieval_mode）
+#    s11b-vector / s11b-hybrid / s11b-rerank 已在库里，可直接对比
+```
+
+- **为什么要扩语料**：4 篇 20 个片段时候选池比 `top_k` 还小，三种方式都是满分，指标无法
+  回答任何问题。扩容后 37 条用例的结论是"混合检索没有可测收益"，逐条分析见 `docs/05`。
+- **种子导入必须可复现**：`app/cli/seed_kb.py` 走的是与页面上传完全相同的
+  `KbService.upload`（解析 → 分块 → 向量化 → 失效 BM25 指纹），不是直写表；
+  否则"命令灌的数据"和"用户点的数据"会不一致，评估就失去可比性。
+- **首位命中要有分母**：`expected_doc` 不填的用例不进首位命中统计（显示"—"而不是 0%）。
+  阶段二后补的预期文档已在 `07` 里一次补齐，资料外的 6 条故意留空。
 
 ## MCP 工具服务（阶段二）
 
@@ -172,7 +198,11 @@ cd backend && uv run alembic upgrade head
 # 完全离线可改 EMBEDDING_PROVIDER=local（需先 uv add sentence-transformers）
 # stub 仅供 APP_ENV=test 使用，禁止用于演示与评估
 
-# 演示语料在 data/seed/kb/，在「知识库管理」页上传即可（md/txt/pdf，≤20MB）
+# 演示语料在 data/seed/kb/（32 篇 / 99 个片段，含 4 篇主题相邻的干扰文档）
+# 一条命令灌库（幂等：同名已存在则跳过；改了文档内容用 --replace）
+cd backend && uv run python -m app.cli.seed_kb
+#   --dir 指定目录 / --only 关键字 只重建某几篇 / --dry-run 只看计划
+# 也可以仍在「知识库管理」页逐篇上传（md/txt/pdf，≤20MB），两条路径都走同一套解析分块
 # 分块默认 500 字 / 100 字重叠，参数理由见 backend/app/rag/chunker.py
 
 # 向量落在 chroma_data/（已 ignore）。换 embedding 模型必须换 CHROMA_COLLECTION
