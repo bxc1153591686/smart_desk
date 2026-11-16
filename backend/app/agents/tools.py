@@ -12,11 +12,15 @@
 "智能体能写"和"智能体能自动写"是两件事，后者是红线（A-05 / C-04）。写工具在这里
 返回的是一份待确认的草稿，落库前必须有人点一次。
 
-## MCP 的位置
+## MCP 的位置（阶段二已落地）
 
-`deploy` 记录目标部署形态：`inproc` 是进程内函数，`mcp` 是阶段三要拆成 FastMCP Server
-的那两个（ticket_query / faq_propose）。当前阶段二者都走进程内实现，编排页会照实
-标注"MCP 待接入"，不假装已经拆出去了——服务没起却标"已部署"是最容易被现场问穿的。
+`deploy` 记录部署形态：`inproc` 是进程内函数，`mcp` 是已拆到 `app/mcp/server.py` 的
+那两个（ticket_query / faq_propose）。传输开关是 `AGENT_TOOL_TRANSPORT`：
+- `inproc`：直接调 handler（默认，链路最短，调试方便）；
+- `mcp`：走 MCP 协议调独立服务，**失败自动降级为 inproc 并在摘要里注明**。
+
+两条路的业务语义完全一致——服务端也调 `call_tool(via="inproc")`，不重写一份实现。
+所以"编排页标注 MCP"和"实际走哪条路"是两件事，页面上分开显示，不合并成一句好看的话。
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from typing import Any, Literal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.ticket import BizTicket
@@ -81,6 +86,18 @@ class ToolSpec:
             },
         }
 
+    def _deploy_label(self) -> str:
+        """按**实际配置**标注，不按"设计上应该在哪"标注。
+
+        阶段一这里写的是"MCP（阶段三接入）"；现在服务已经拆出去了，但传输开关默认仍是
+        inproc。两种情况在页面上必须能分开看：一个是"没拆"，一个是"拆了但没走"。
+        """
+        if self.deploy == "inproc":
+            return "进程内"
+        if settings.agent_tool_transport == "mcp":
+            return "MCP 服务"
+        return "MCP 服务（未启用）"
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
@@ -88,7 +105,7 @@ class ToolSpec:
             "permission": self.permission,
             "readonly": self.readonly,
             "deploy": self.deploy,
-            "deploy_label": "进程内" if self.deploy == "inproc" else "MCP（阶段三接入）",
+            "deploy_label": self._deploy_label(),
             "description": self.description,
             "params": [
                 {"name": p.name, "type": p.type, "required": p.required, "desc": p.desc}
@@ -186,6 +203,8 @@ AGENT_TOOLS: dict[str, tuple[str, ...]] = {
     "rag_qa": ("rag_search",),
     "weekly": ("ticket_query", "rag_search", "builtin_stats"),
     "router": (),
+    # MCP 服务端自身：只允许调用被拆出去的那两个工具（避免它顺手再调别的）
+    "mcp": ("ticket_query", "faq_propose"),
 }
 
 
@@ -198,6 +217,20 @@ class ToolResult:
     data: Any = None
     need_confirm: bool = False
     error: str | None = None
+    # 实际走的传输：inproc 进程内 / mcp 协议。/ 运行台按它显示，不按"配置里写了什么"显示
+    transport: str = "inproc"
+
+    def _deploy_label(self) -> str:
+        """按**实际配置**标注，不按"设计上应该在哪"标注。
+
+        阶段一这里写的是"MCP（阶段三接入）"；现在服务已经拆出去了，但传输开关默认仍是
+        inproc。两种情况在页面上必须能分开看：一个是"没拆"，一个是"拆了但没走"。
+        """
+        if self.deploy == "inproc":
+            return "进程内"
+        if settings.agent_tool_transport == "mcp":
+            return "MCP 服务"
+        return "MCP 服务（未启用）"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -207,6 +240,7 @@ class ToolResult:
             "summary": self.summary,
             "need_confirm": self.need_confirm,
             "error": self.error,
+            "transport": self.transport,
         }
 
 
@@ -217,8 +251,12 @@ async def call_tool(
     agent_id: str,
     user: CurrentUser,
     db: AsyncSession,
+    via: Literal["auto", "inproc"] = "auto",
 ) -> ToolResult:
-    """三段校验：工具是否属于该智能体 → 权限 → 参数（含 reason）→ handler。"""
+    """三段校验：工具是否属于该智能体 → 权限 → 参数（含 reason）→ 执行。
+
+    `via="inproc"` 给 MCP 服务端用：它已经是远程调用的终点，再走一次 MCP 就会自己调自己。
+    """
     spec = TOOLS.get(name)
     if spec is None:
         return ToolResult(name=name, readonly=True, ok=False, error=f"未注册的工具：{name}")
@@ -282,9 +320,24 @@ async def call_tool(
             },
         )
 
+    # 传输分派放在参数校验之后：参数不合法时不必打一次网络请求再报同一个错
+    degraded = False
+    if via == "auto" and spec.deploy == "mcp" and settings.agent_tool_transport == "mcp":
+        remote = await _call_via_mcp(name, args, spec, user)
+        if remote is not None:
+            return remote
+        # 只有在"本该走 MCP"时才谈降级：服务没启用不算降级，那是正常配置
+        degraded = settings.agent_mcp_enabled
+
     try:
         handler = _HANDLERS[name]
-        return await handler(args, user, db)
+        result = await handler(args, user, db)
+        if degraded:
+            # 降级要写在结果里，让运行台的 span 与模型都看得见：不声不响换个实现，
+            # 等于把"MCP 服务没起"这个部署问题藏起来。
+            result.transport = "inproc"
+            result.summary = f"{result.summary}（MCP 不可用，已降级为进程内实现）"
+        return result
     except BizException as exc:
         return ToolResult(name=name, readonly=spec.readonly, ok=False, error=exc.msg)
     except Exception as exc:  # noqa: BLE001 - 工具失败要老实报"系统不可用"，不能装成功
@@ -294,6 +347,38 @@ async def call_tool(
             ok=False,
             error=f"系统不可用：{type(exc).__name__}",
         )
+
+
+async def _call_via_mcp(
+    name: str, args: dict[str, Any], spec: ToolSpec, user: CurrentUser
+) -> ToolResult | None:
+    """走 MCP 调远端工具。返回 None 表示降级，由调用方继续用进程内实现。
+
+    降级写进 summary 而不是 error：工具实际**成功了**，只是没走协议那一段。
+    把降级记成错误会让运行台显示一片红，掩盖真正需要处理的失败。
+    """
+    from app.mcp.client import call_remote_tool  # 延迟 import：不配 MCP 时不加载 SDK
+
+    payload = await call_remote_tool(name, dict(args), actor_id=user.id)
+    if payload is None:
+        return None
+    summary = str(payload.get("summary") or "")
+    if not payload.get("ok", False):
+        return ToolResult(
+            name=name,
+            readonly=spec.readonly,
+            ok=False,
+            error=str(payload.get("error") or "MCP 工具调用失败"),
+        )
+    return ToolResult(
+        name=name,
+        readonly=bool(payload.get("readonly", spec.readonly)),
+        ok=True,
+        summary=summary,
+        data=payload.get("data"),
+        need_confirm=bool(payload.get("need_confirm")),
+        transport="mcp",
+    )
 
 
 # ---------------------------------------------------------------- handlers

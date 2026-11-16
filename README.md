@@ -65,6 +65,9 @@ uv run ruff check . && uv run ruff format --check .
 
 # 前端（工作目录 frontend/）
 npm run dev
+
+# MCP 工具服务（阶段二起；只有要走协议时才需要单独起）
+cd backend && uv run python -m app.mcp.server --port 8765
 ```
 
 ## 智能体平台（S8）
@@ -96,6 +99,54 @@ cd backend && uv run alembic upgrade head        # 建 ai_agent_config、ai_exec
 - **权限**：`agent:run`（跑与看记录，一线也有）、`agent:manage`（改启停与提示词）、
   `model:manage`（模型配置与测试，测试接口也挂它，避免变成任意 URL 探测口）。
 
+## 混合检索与查询改写（阶段二）
+
+```bash
+cd backend && uv run alembic upgrade head   # biz_eval_run 加 retrieval_mode/expand_query/top1_hit，biz_eval_case 加 expected_doc
+# 再执行 deploy/sql/06-seed-eval-hard-cases.sql（6 条难例：口语化/数字型号/主题相邻的资料外问题）
+```
+
+三种检索方式可在问答页与评估页直接切换，结论差异按批次落库、可用「运行记录 → 对比选中」逐条看：
+
+| 方式 | 召回 | 融合 | 适用 |
+| --- | --- | --- | --- |
+| `vector` | Chroma 余弦 | — | 语义相近、用词规范的问法 |
+| `hybrid` | 向量 + BM25 | RRF（只按名次） | 型号、错误码、专有名词（向量容易漏） |
+| `hybrid_rerank` | 同上 | RRF → gte-rerank-v2 | 默认；重排失败自动降级为融合排序并在结果里注明 |
+
+- **阈值口径不跟着排序换**：`RAG_MIN_SCORE` 始终是余弦口径，判定"资料是否覆盖"看候选里
+  **最高**的余弦（不是第一条——重排会把低余弦片段排到第一，看第一条会误判成资料不足）。
+- **重排只做微调**：最终排序用 `余弦 + 重排分`。实测 gte-rerank-v2 在这批中文短片段上分数
+  只差 0.01，纯按重排分排会把余弦 0.51 的正确片段挤到第 4 位；相加后重排只能在余弦接近时
+  分胜负，真正有区分度时（0.9 对 0.2）仍能翻转。
+- **查询改写**：多轮追问先消解指代（"那 Mac 呢" → "Mac 电脑公司 VPN 连不上怎么排查？"），
+  改写只用于检索、生成仍用原问句；评估页的「同义扩写」是另一种改写（多问句合并召回）。
+  两者失败都退回原问句，note 里写明。
+- **已知局限（如实写）**：当前语料只有 4 篇、20 个片段，16 条用例在三种方式下命中率都是
+  16/16、首位命中都是 100%——命中率已经饱和，看不出差异。可见的差异只有上下文噪声
+  （通过阈值的片段从 5 条降到 3~4 条）。要证明"混合检索更好"，需要扩到 30 篇以上带干扰
+  文档的语料，这是阶段三评估收口的事，不是这里的结论。
+
+## MCP 工具服务（阶段二）
+
+`ticket_query` / `faq_propose` 已拆到 `backend/app/mcp/server.py`（MCP SDK 2.x，`MCPServer`）：
+
+```bash
+# 1) 起服务（只监听 127.0.0.1；输出 http://127.0.0.1:8765/mcp）
+cd backend && uv run python -m app.mcp.server --port 8765
+# 2) 让后端走协议，而不是进程内直调
+AGENT_MCP_ENABLED=true AGENT_TOOL_TRANSPORT=mcp uv run uvicorn app.main:app --port 8000
+```
+
+- **身份**：工具参数带 `actor_id`，服务端按它从库里重新装配角色与权限码，再走与进程内
+  完全相同的三段校验（归属 → 权限 → 参数）。传 viewer 的 id 进来照样被拒。
+- **语义不重写**：服务端调 `call_tool(via="inproc")`，与进程内共用同一份 handler——
+  两套实现迟早漂移成"进程内能调、MCP 调不通"。
+- **降级可见**：MCP 不可用时自动降级进程内，并在结果摘要后附加"（MCP 不可用，已降级为
+  进程内实现）"；成功的调用在 span 上加 `[MCP]` 前缀，编排页的部署列按实际传输标注。
+- **已知边界**：MCP 端口没有 mTLS，能直连 8765 就能冒充任意 actor。生产必须加网络策略
+  或 mTLS，不能靠"没人知道端口"。
+
 ## 知识问答与评估（S7）
 
 ```bash
@@ -106,8 +157,8 @@ cd backend && uv run alembic upgrade head
 ```
 
 - **问答**：`POST /api/v1/chat/ask`。检索命中 → 组装上下文 → 模型只依据资料作答并标 `[n]`；
-  Top-1 相似度低于 `RAG_MIN_SCORE`（默认 0.52）直接固定话术，不调模型——"没有依据时不生成"
-  比"生成了再标注不确定"更可控。
+  候选里最高的余弦低于 `RAG_MIN_SCORE`（默认 0.52）直接固定话术，不调模型——"没有依据时
+  不生成"比"生成了再标注不确定"更可控。
 - **会话记忆**：同一 `session_id` 注入最近 4 轮原文，更早轮次只注入一句摘要；新建会话清零。
   刷新不丢（消息落 `ai_chat_message`，引用随消息存 JSON）。
 - **评估**：`POST /api/v1/eval/run` 串行跑用例（避开模型限流），K 与阈值随结果落库，

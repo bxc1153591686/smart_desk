@@ -111,6 +111,14 @@ class Settings(BaseSettings):
     # 单次运行的总超时（秒）：ReAct 循环里每步都有模型调用，没有总闸会拖到前端超时
     agent_timeout: float = 120.0
 
+    # ---- MCP（阶段二：把 ticket_query / faq_propose 拆成独立工具服务）----
+    # inproc 进程内直调 / mcp 走 MCP 协议（不可用时自动降级为 inproc，并在结果里注明）
+    agent_tool_transport: Literal["inproc", "mcp"] = "inproc"
+    agent_mcp_url: str = "http://127.0.0.1:8765/mcp"
+    agent_mcp_port: int = 8765
+    # 总开关：MCP 服务本身是否参与（关掉后所有工具与阶段一行为一致）
+    agent_mcp_enabled: bool = False
+
     @property
     def async_database_url(self) -> str:
         """同步驱动写法 → 异步驱动写法，避免 .env 两套 URL。"""

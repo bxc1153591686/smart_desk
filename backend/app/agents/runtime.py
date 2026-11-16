@@ -673,7 +673,9 @@ class AgentRuntime:
                 call.name, call.arguments, agent_id=agent_id, user=self.user, db=self.db
             )
             sp.status = "ok" if result.ok else "error"
-            sp.detail = result.error or result.summary[:60]
+            # 传输标在 span 上：编排页说"已拆到 MCP"和"这次真的走了 MCP"是两件事
+            mark = "[MCP] " if result.transport == "mcp" else ""
+            sp.detail = result.error or f"{mark}{result.summary[:56]}"
 
         if result.ok:
             observation = result.summary

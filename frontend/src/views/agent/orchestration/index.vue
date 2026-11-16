@@ -182,7 +182,14 @@ const KIND_COLOR: Record<string, string> = {
           </el-table-column>
           <el-table-column label="部署" width="150">
             <template #default="{ row }">
-              <span :class="row.deploy === 'inproc' ? 'muted' : 'warn-text'">{{ row.deploy_label }}</span>
+              <!-- 拆出去了但没启用是"待办"，不该按告警色显示；已启用才标绿 -->
+              <el-tag v-if="row.deploy_label === 'MCP 服务'" size="small" type="success">
+                {{ row.deploy_label }}
+              </el-tag>
+              <el-tag v-else-if="row.deploy === 'mcp'" size="small" type="warning">
+                {{ row.deploy_label }}
+              </el-tag>
+              <span v-else class="muted">{{ row.deploy_label }}</span>
             </template>
           </el-table-column>
           <el-table-column label="参数" min-width="260">
