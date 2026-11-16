@@ -120,3 +120,21 @@ def require_permission(code: str):
         return user
 
     return _checker
+
+
+def require_any_permission(*codes: str):
+    """满足任一权限码即可，用于"分派与处理"这种跨角色动作。
+
+    二线工程师只有 ticket:review，没有 ticket:assign；但被指派到的工单必须能
+    回复并提交复核。这里放行到 handler，具体归属由 Service 再校验，防止二线
+    借 review 权限去改别人的单。
+    """
+
+    async def _checker(user: CurrentUserDep) -> CurrentUser:
+        if not any(user.has(code) for code in codes):
+            raise BizException(
+                ErrorCode.FORBIDDEN, f"缺少权限：{' 或 '.join(codes)}", 403
+            )
+        return user
+
+    return _checker

@@ -11,7 +11,7 @@ const profile = computed(() => userStore.profile)
 
 const modules = [
   { title: '工单分派台', desc: '推荐、采纳、改派、同源批量合并确认', perm: 'ticket:assign', path: '/ticket/dispatch' },
-  { title: '二线复核', desc: '有效性回填、权限类工单处理', perm: 'ticket:review', path: '/ticket/review' },
+  { title: '二线复核', desc: '待二线处理、回复提交复核、有效性回填', perm: 'ticket:review', path: '/ticket/review' },
   { title: '知识问答', desc: '引用可溯源的检索增强问答', perm: 'kb:chat', path: '/knowledge/chat' },
   { title: '问答评估', desc: '用例运行、命中率与人工判定', perm: 'eval:run', path: '/knowledge/eval' },
   { title: '用户管理', desc: '账号 CRUD、角色分配、重置密码', perm: 'system:user', path: '/system/user' },

@@ -119,6 +119,7 @@ export interface TicketQuery {
   is_permission?: number
   campus?: string
   batch_id?: number
+  assignee_id?: number
 }
 
 export const ticketApi = {

@@ -37,10 +37,13 @@ class TicketRepository:
         is_permission: int | None = None,
         campus: str | None = None,
         batch_id: int | None = None,
+        assignee_id: int | None = None,
     ) -> tuple[list[BizTicket], int]:
         conds = [BizTicket.is_deleted == 0]
         if status:
             conds.append(BizTicket.status == status)
+        if assignee_id is not None:
+            conds.append(BizTicket.assignee_id == assignee_id)
         if group_code:
             conds.append(BizTicket.group_code == group_code)
         if is_permission is not None:

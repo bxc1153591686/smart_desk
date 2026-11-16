@@ -477,6 +477,7 @@ class TicketService:
     async def start(self, ticket_id: int, user: CurrentUser, ip: str | None) -> TicketOut:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"assigned"}, "开始处理")
+        self._guard_assignee(ticket, user, "开始处理")
         self._transition(ticket, "processing", "start", user, "开始处理")
         await op_log_service.record(
             self.db,
@@ -494,6 +495,7 @@ class TicketService:
     ) -> TicketOut:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"assigned", "processing"}, "回复")
+        self._guard_assignee(ticket, user, "回复")
         # 回复内容进事件而不进工单表：回复可以多次修订，工单表只保留最终状态
         self._transition(ticket, "replied", "reply", user, data.content)
         await op_log_service.record(
@@ -510,6 +512,7 @@ class TicketService:
     async def submit_review(self, ticket_id: int, user: CurrentUser, ip: str | None) -> TicketOut:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"replied"}, "提交复核")
+        self._guard_assignee(ticket, user, "提交复核")
         self._transition(ticket, "reviewing", "submit_review", user, "提交二线复核")
         await op_log_service.record(
             self.db,
@@ -743,6 +746,19 @@ class TicketService:
             raise BizException(
                 ErrorCode.TICKET_STATUS_ILLEGAL,
                 f"当前状态「{STATUS_LABEL.get(ticket.status, ticket.status)}」不支持{action}",
+            )
+
+    def _guard_assignee(self, ticket: BizTicket, user: CurrentUser, action: str) -> None:
+        """二线只能处理指派给自己的工单；主管/管理员保留全局处理能力。
+
+        权限层放行 ticket:review 是为了让二线能回复/提交复核，但 review 本身
+        是团队共享的复核权，不能顺带获得改别人处理中工单的能力。
+        """
+        if user.role_code == SECOND_LINE_ROLE and ticket.assignee_id != user.id:
+            raise BizException(
+                ErrorCode.FORBIDDEN,
+                f"该工单指派给其他工程师，不能{action}",
+                403,
             )
 
     def _transition(

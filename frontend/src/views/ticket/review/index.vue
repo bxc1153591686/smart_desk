@@ -1,25 +1,48 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { ticketApi, type TicketDetail, type TicketItem } from '@/api/ticket'
 import { usePagination } from '@/composables/usePagination'
+import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 
 const STATUS_LABEL: Record<string, string> = {
+  pending: '待分派',
+  assigned: '已分派',
+  processing: '处理中',
   replied: '已回复',
   reviewing: '待复核',
   closed: '已关闭',
 }
 
-const filters = reactive({ status: 'reviewing' as string | undefined, keyword: '' })
+const ACTION_LABEL: Record<string, string> = {
+  create: '提单',
+  recommend: '分派建议',
+  adopt: '采纳',
+  reassign: '改派',
+  start: '开始处理',
+  reply: '回复',
+  submit_review: '提交复核',
+  effectiveness: '有效性回填',
+  batch_merge: '并入批次',
+  close: '关闭',
+}
+
+const userStore = useUserStore()
+const isSecondLine = computed(() => userStore.profile?.role_code === 'secondline')
+
+// 默认看「待二线处理」：分派后立刻有数据，不再让人对着空的待复核列表怀疑人生。
+const filters = reactive({ status: 'assigned' as string, keyword: '' })
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<TicketItem>((p, size) =>
   ticketApi.list({
     page: p,
     page_size: size,
-    status: filters.status,
+    status: filters.status || undefined,
     keyword: filters.keyword || undefined,
+    // 二线只看自己名下的待处理单；复核队列仍看全部（团队共享复核权）
+    assignee_id: isSecondLine.value && filters.status === 'assigned' ? userStore.profile?.id : undefined,
   }),
 )
 
@@ -81,15 +104,70 @@ async function submit(): Promise<void> {
     submitting.value = false
   }
 }
+
+// ---------------- 待二线处理：回复 / 提交复核 ----------------
+const handleVisible = ref(false)
+const handleSubmitting = ref(false)
+const handleRow = ref<TicketItem | null>(null)
+const replyContent = ref('')
+
+function openHandle(row: TicketItem): void {
+  handleRow.value = row
+  replyContent.value = ''
+  handleVisible.value = true
+}
+
+async function doReply(): Promise<void> {
+  if (!handleRow.value) return
+  if (!replyContent.value.trim()) {
+    ElMessage.warning('请填写处理 / 回复内容')
+    return
+  }
+  handleSubmitting.value = true
+  try {
+    await ticketApi.reply(handleRow.value.id, replyContent.value.trim())
+    ElMessage.success('已回复，接着点「提交复核」送待复核队列')
+    handleVisible.value = false
+    await load()
+  } finally {
+    handleSubmitting.value = false
+  }
+}
+
+async function doSubmitReview(row: TicketItem): Promise<void> {
+  await ticketApi.submitReview(row.id)
+  ElMessage.success(`已提交复核：${row.ticket_no} 现在可在「待复核」看到`)
+  await load()
+}
+
+// ---------------- 详情 ----------------
+const detailVisible = ref(false)
+const eventDetail = ref<TicketDetail | null>(null)
+const detailDrawerLoading = ref(false)
+
+async function openDetail(row: TicketItem): Promise<void> {
+  detailVisible.value = true
+  eventDetail.value = null
+  detailDrawerLoading.value = true
+  try {
+    eventDetail.value = await ticketApi.detail(row.id)
+  } finally {
+    detailDrawerLoading.value = false
+  }
+}
 </script>
 
 <template>
   <div class="sd-page">
     <el-card shadow="never" class="sd-card">
-      <div class="sd-toolbar">
-        <el-select v-model="filters.status" placeholder="全部状态" clearable style="width: 140px">
-          <el-option v-for="(label, key) in STATUS_LABEL" :key="key" :label="label" :value="key" />
-        </el-select>
+      <div class="sd-toolbar queue-bar">
+        <el-radio-group v-model="filters.status" @change="reset">
+          <el-radio-button value="assigned">待二线处理</el-radio-button>
+          <el-radio-button value="replied">已回复待提交</el-radio-button>
+          <el-radio-button value="reviewing">待复核</el-radio-button>
+          <el-radio-button value="closed">已闭环</el-radio-button>
+          <el-radio-button value="">全部</el-radio-button>
+        </el-radio-group>
         <el-input
           v-model="filters.keyword"
           placeholder="标题 / 工单号"
@@ -98,24 +176,13 @@ async function submit(): Promise<void> {
           @keyup.enter="reset"
         />
         <el-button type="primary" @click="reset">查询</el-button>
-        <el-button
-          @click="
-            () => {
-              filters.status = 'reviewing'
-              filters.keyword = ''
-              reset()
-            }
-          "
-        >
-          只看待复核
-        </el-button>
       </div>
 
       <el-alert
         type="info"
         :closable="false"
         show-icon
-        title="二线回填是「已解决」的唯一判定来源：系统不自动判定有效，无效必须写明原因（用于 badcase 分类）。"
+        title="流程：分派后先进入「待二线处理」→ 处理人填写回复 → 点「提交复核」才会进入「待复核」→ 二线做有效性回填。系统不自动判定有效，无效必须写明原因。"
         class="tip"
       />
 
@@ -134,16 +201,38 @@ async function submit(): Promise<void> {
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.status === 'reviewing' ? 'warning' : 'info'" size="small">
+            <el-tag
+              :type="
+                row.status === 'reviewing'
+                  ? 'warning'
+                  : row.status === 'replied'
+                    ? 'success'
+                    : row.status === 'closed'
+                      ? 'info'
+                      : 'primary'
+              "
+              size="small"
+            >
               {{ STATUS_LABEL[row.status] ?? row.status }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="提交复核时间" width="150">
+        <el-table-column label="创建 / 提交时间" width="150">
           <template #default="{ row }">{{ formatTime(row.create_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
+            <el-button
+              v-if="row.status === 'assigned' || row.status === 'processing'"
+              link
+              type="success"
+              @click="openHandle(row)"
+            >
+              回复
+            </el-button>
+            <el-button v-if="row.status === 'replied'" link type="warning" @click="doSubmitReview(row)">
+              提交复核
+            </el-button>
             <el-button
               v-if="row.status === 'reviewing' || row.status === 'replied'"
               link
@@ -152,7 +241,8 @@ async function submit(): Promise<void> {
             >
               有效性回填
             </el-button>
-            <span v-else class="muted">已闭环</span>
+            <el-button link @click="openDetail(row)">详情</el-button>
+            <span v-if="row.status === 'closed'" class="muted">已闭环</span>
           </template>
         </el-table-column>
       </el-table>
@@ -219,10 +309,70 @@ async function submit(): Promise<void> {
         <el-button type="primary" :loading="submitting" @click="submit">提交并关闭工单</el-button>
       </template>
     </el-dialog>
+
+    <!-- 待二线处理：填写回复 -->
+    <el-dialog v-model="handleVisible" title="填写处理 / 回复方案" width="560px" destroy-on-close>
+      <div v-if="handleRow" class="handle-head">
+        <div class="muted">{{ handleRow.ticket_no }}</div>
+        <div class="handle-title">{{ handleRow.title }}</div>
+      </div>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="写明实际处理方案或按历史方案回复。提交后到「已回复待提交」点「提交复核」，才会进入有效性回填。"
+        class="tip"
+      />
+      <el-input
+        v-model="replyContent"
+        type="textarea"
+        :rows="6"
+        maxlength="2000"
+        show-word-limit
+        placeholder="例：先确认本机可访问 vpn.company.com:443；若提示证书错误，按系统时间校准后重试。"
+      />
+      <template #footer>
+        <el-button @click="handleVisible = false">取消</el-button>
+        <el-button type="primary" :loading="handleSubmitting" @click="doReply">提交回复</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 事件流详情 -->
+    <el-drawer v-model="detailVisible" title="工单事件流" size="520px">
+      <el-skeleton v-if="detailDrawerLoading" :rows="6" animated />
+      <template v-else-if="eventDetail">
+        <el-descriptions :column="1" border size="small" class="desc">
+          <el-descriptions-item label="工单号">{{ eventDetail.ticket_no }}</el-descriptions-item>
+          <el-descriptions-item label="标题">{{ eventDetail.title }}</el-descriptions-item>
+          <el-descriptions-item label="状态">
+            {{ STATUS_LABEL[eventDetail.status] ?? eventDetail.status }}
+          </el-descriptions-item>
+          <el-descriptions-item label="处理人">{{ eventDetail.assignee_name ?? '—' }}</el-descriptions-item>
+        </el-descriptions>
+        <div class="block-title">事件流（append-only）</div>
+        <el-timeline>
+          <el-timeline-item
+            v-for="e in eventDetail.events"
+            :key="e.id"
+            :timestamp="formatTime(e.create_at)"
+            placement="top"
+          >
+            <b>{{ ACTION_LABEL[e.action] ?? e.action }}</b>
+            <span class="muted"> · {{ e.operator_name ?? '系统' }}</span>
+            <div v-if="e.summary" class="event-summary">{{ e.summary }}</div>
+          </el-timeline-item>
+        </el-timeline>
+      </template>
+    </el-drawer>
   </div>
 </template>
 
 <style scoped>
+.queue-bar {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .tip {
   margin-bottom: 12px;
 }
@@ -252,5 +402,27 @@ async function submit(): Promise<void> {
 .reply-body {
   font-size: 13px;
   line-height: 1.7;
+}
+
+.handle-head {
+  margin-bottom: 12px;
+}
+
+.handle-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 4px;
+}
+
+.block-title {
+  font-weight: 600;
+  margin: 16px 0 8px;
+}
+
+.event-summary {
+  font-size: 12px;
+  color: var(--sd-text-sub);
+  line-height: 1.6;
+  margin-top: 2px;
 }
 </style>

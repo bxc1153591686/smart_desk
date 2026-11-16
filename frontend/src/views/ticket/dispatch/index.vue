@@ -135,7 +135,7 @@ async function adopt(): Promise<void> {
       action: current.value.status === 'pending' ? 'adopt' : 'reassign',
       note: adoptNote.value || undefined,
     })
-    ElMessage.success('已分派')
+    ElMessage.success('已分派，二线可在「二线复核 → 待二线处理」看到')
     drawerVisible.value = false
     await Promise.all([load(), refreshAll()])
   } finally {

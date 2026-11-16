@@ -1,8 +1,9 @@
 """工单接口：分派台 + 二线复核。
 
 权限划分刻意做成两条：
-- ticket:assign → 分派台（创建/推荐/采纳/改派/回复/批量确认）
+- ticket:assign → 分派台（创建/推荐/采纳/改派/批量确认）
 - ticket:review → 二线复核（有效性回填）
+- start/reply/submit-review → assign 或 review 都可以；二线只有 review 也要能处理指派给自己的工单
 一线只有 assign、二线只有 review（见种子矩阵），所以"自己提的候选自己批"在接口层就不成立。
 """
 
@@ -11,7 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import Response
 
-from app.core.deps import CurrentUser, DbSession, require_permission
+from app.core.deps import CurrentUser, DbSession, require_any_permission, require_permission
 from app.core.exceptions import BizException, ErrorCode
 from app.core.response import ApiResponse, PageResult
 from app.schemas.ticket import (
@@ -40,6 +41,11 @@ router = APIRouter(prefix="/tickets", tags=["工单"])
 CanView = Annotated[CurrentUser, Depends(require_permission("ticket:view"))]
 CanAssign = Annotated[CurrentUser, Depends(require_permission("ticket:assign"))]
 CanReview = Annotated[CurrentUser, Depends(require_permission("ticket:review"))]
+# 处理已指派工单：一线/主管靠 ticket:assign，二线靠 ticket:review。
+# 归属校验在 Service 里做，避免二线借 review 权限改派给别人的单。
+CanProcess = Annotated[
+    CurrentUser, Depends(require_any_permission("ticket:assign", "ticket:review"))
+]
 
 
 @router.get("", summary="工单分页列表")
@@ -53,6 +59,9 @@ async def list_tickets(
     is_permission: Annotated[int | None, Query(ge=0, le=1)] = None,
     campus: Annotated[str | None, Query()] = None,
     batch_id: Annotated[int | None, Query()] = None,
+    assignee_id: Annotated[
+        int | None, Query(description="按处理人过滤（二线待处理队列用）")
+    ] = None,
 ) -> ApiResponse[PageResult[TicketOut]]:
     items, total = await TicketService(db).list_tickets(
         offset=page.offset,
@@ -63,6 +72,7 @@ async def list_tickets(
         is_permission=is_permission,
         campus=campus,
         batch_id=batch_id,
+        assignee_id=assignee_id,
     )
     return ApiResponse.ok(
         PageResult(items=items, total=total, page=page.page, page_size=page.page_size)
@@ -186,21 +196,21 @@ async def adopt(
 
 @router.post("/{ticket_id}/start", summary="开始处理")
 async def start(
-    ticket_id: int, db: DbSession, user: CanAssign, request: Request
+    ticket_id: int, db: DbSession, user: CanProcess, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(await TicketService(db).start(ticket_id, user, client_ip(request)))
 
 
 @router.post("/{ticket_id}/reply", summary="按历史方案回复")
 async def reply(
-    ticket_id: int, data: ReplyIn, db: DbSession, user: CanAssign, request: Request
+    ticket_id: int, data: ReplyIn, db: DbSession, user: CanProcess, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(await TicketService(db).reply(ticket_id, data, user, client_ip(request)))
 
 
 @router.post("/{ticket_id}/submit-review", summary="提交二线复核")
 async def submit_review(
-    ticket_id: int, db: DbSession, user: CanAssign, request: Request
+    ticket_id: int, db: DbSession, user: CanProcess, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(
         await TicketService(db).submit_review(ticket_id, user, client_ip(request))
