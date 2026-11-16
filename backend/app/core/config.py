@@ -67,6 +67,20 @@ class Settings(BaseSettings):
     kb_upload_dir: str = "../storage/kb"
     kb_max_file_mb: int = 20
 
+    # ---- 大模型（问答/评估共用；密钥与 embedding 同一把 DashScope key）----
+    # 为什么 temperature 固定 0.2：知识问答要"同题同答"，评估多次跑的命中率才可比；
+    # 创造性不是这里的目标，答错一个步骤比答得死板更糟。
+    llm_provider: Literal["dashscope", "stub"] = "dashscope"
+    llm_model: str = "qwen-plus"
+    llm_temperature: float = 0.2
+    llm_max_tokens: int = 1024
+    llm_timeout: float = 60.0
+    # 会话记忆：注入最近 K 轮原文；更早轮次只给一句"此前讨论过"摘要（见 chat_service）
+    memory_turns: int = 4
+    # 资料不足阈值：Top-1 相似度低于该值即判定"资料未覆盖"，直接固定话术、不调模型。
+    # 取值依据：S6 实测命中类 Top-1 为 0.64~0.75，资料外问题最高 0.44，取中间 0.52。
+    rag_min_score: float = 0.52
+
     # ---- LangSmith（阶段三起使用；APAC 端点缺一不可）----
     langsmith_tracing: bool = False
     langsmith_endpoint: str = "https://apac.api.smith.langchain.com"

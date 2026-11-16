@@ -10,6 +10,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Index,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -53,6 +54,21 @@ class BizEvalRun(Base, PkMixin, TimestampMixin):
     )
     answer: Mapped[str | None] = mapped_column(Text, comment="模型回答")
     citations: Mapped[list | None] = mapped_column(JSON, comment="引用列表：文档名/片段位置/分数")
+    insufficient: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        comment="1 判定为资料不足（未调用模型）；资料外用例靠它判通过",
+    )
+    grounded: Mapped[int] = mapped_column(
+        SmallInteger, default=0, server_default="0", comment="1 回答带有效引用且未自称资料不足"
+    )
+    top_k: Mapped[int | None] = mapped_column(
+        SmallInteger, comment="本次运行使用的 K：换 K 结果不可比，必须随结果记录"
+    )
+    min_score: Mapped[float | None] = mapped_column(
+        Numeric(4, 2), comment="本次运行使用的相似度阈值"
+    )
     manual_judge: Mapped[str] = mapped_column(
         String(20),
         default="pending",

@@ -67,6 +67,25 @@ uv run ruff check . && uv run ruff format --check .
 npm run dev
 ```
 
+## 知识问答与评估（S7）
+
+```bash
+# 评估与问答的演示种子（幂等）：2 个模型配置 + 固定 10 条用例（6 直答 / 2 改写 / 2 资料外）
+# 首次升级需先跑迁移（biz_eval_run 增加 insufficient/grounded/top_k/min_score 四列）
+cd backend && uv run alembic upgrade head
+# 再用任意 MySQL 客户端执行 deploy/sql/04-seed-eval-chat.sql
+```
+
+- **问答**：`POST /api/v1/chat/ask`。检索命中 → 组装上下文 → 模型只依据资料作答并标 `[n]`；
+  Top-1 相似度低于 `RAG_MIN_SCORE`（默认 0.52）直接固定话术，不调模型——"没有依据时不生成"
+  比"生成了再标注不确定"更可控。
+- **会话记忆**：同一 `session_id` 注入最近 4 轮原文，更早轮次只注入一句摘要；新建会话清零。
+  刷新不丢（消息落 `ai_chat_message`，引用随消息存 JSON）。
+- **评估**：`POST /api/v1/eval/run` 串行跑用例（避开模型限流），K 与阈值随结果落库，
+  换参数后的命中率不混算。同名运行自动加后缀，避免两批被汇总成一批。
+- 演示语料与用例同源构造，命中率 100% 只说明链路可用，不代表开放域效果；结论里必须
+  同时给出"资料外用例是否明说没资料"这一项。
+
 ## 知识库与向量化（S6）
 ```bash
 # 默认 DashScope text-embedding-v4（1024 维），需在 .env 配 DASHSCOPE_API_KEY

@@ -1,7 +1,7 @@
 """业务异常与全局异常处理器（api_spec.md：200/400/401/403/404/500）。
 
 错误码分段（前端拦截器按段做提示与跳转）：
-  1xxx 认证与用户   2xxx 工单   3xxx FAQ   4xxx 知识库/检索
+  1xxx 认证与用户   2xxx 工单   3xxx FAQ   4xxx 知识库/检索/会话
   5xxx 评估         6xxx 智能体/模型     9xxx 系统
 """
 
@@ -41,9 +41,15 @@ class ErrorCode:
     KB_PARSE_FAILED = 4003
     KB_EMBEDDING_FAILED = 4004
     KB_NOT_READY = 4005
+    CHAT_SESSION_NOT_FOUND = 4006
+    # 5xxx 评估
+    EVAL_CASE_NOT_FOUND = 5001
+    EVAL_NO_CASES = 5002
+    EVAL_RUN_FAILED = 5003
     # 6xxx 智能体
     AGENT_TOOL_LIMIT = 6001
     AGENT_WRITE_NEED_CONFIRM = 6002
+    MODEL_CALL_FAILED = 6003
     # 9xxx 系统
     PARAM_INVALID = 9001
     INTERNAL_ERROR = 9999
