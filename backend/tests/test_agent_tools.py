@@ -124,9 +124,116 @@ class TestTrace:
         assert trace.online is False
         assert trace.run_id is None
 
-    def test_trace_url_requires_project_url(self):
+    def test_trace_url_requires_project_url(self, monkeypatch):
+        """没配任何项目地址就先给 run id，不拼链接。
+
+        必须显式清空：开发机的 `.env` 通常已经配了 org/project id，直接断言会让这条
+        用例随机器环境漂移（本机通过、CI 失败，或者反过来）。
+        """
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "langsmith_project_url", "")
+        monkeypatch.setattr(settings, "langsmith_org_id", "")
+        monkeypatch.setattr(settings, "langsmith_project_id", "")
         assert trace_url(None) is None
-        assert trace_url("abc") is None  # 没配项目地址就不拼链接
+        assert trace_url("abc") is None
+
+    def test_trace_url_built_from_ids(self, monkeypatch):
+        """只配 org-id + project-id 也要能拼出深链，别逼用户去抄整条 URL。"""
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "langsmith_project_url", "")
+        monkeypatch.setattr(settings, "langsmith_org_id", "org-1")
+        monkeypatch.setattr(settings, "langsmith_project_id", "proj-1")
+        monkeypatch.setattr(settings, "langsmith_web_url", "https://apac.smith.langchain.com")
+        assert trace_url("run-1") == (
+            "https://apac.smith.langchain.com/o/org-1/projects/p/proj-1/r/run-1"
+        )
+
+    def test_trace_url_needs_both_ids(self, monkeypatch):
+        """缺一段 id 就点不开，宁可不给链接也不给 404 链接。"""
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "langsmith_project_url", "")
+        monkeypatch.setattr(settings, "langsmith_org_id", "org-1")
+        monkeypatch.setattr(settings, "langsmith_project_id", "")
+        assert trace_url("run-1") is None
+
+    def test_explicit_project_url_wins(self, monkeypatch):
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "langsmith_project_url", "https://x/o/a/projects/p/b/")
+        monkeypatch.setattr(settings, "langsmith_org_id", "org-1")
+        monkeypatch.setattr(settings, "langsmith_project_id", "proj-1")
+        assert trace_url("run-1") == "https://x/o/a/projects/p/b/r/run-1"
+
+    def test_client_bound_to_configured_endpoint(self, monkeypatch):
+        """回归测试：SDK 只认环境变量，`.env` 不进 os.environ 时它会退回美国端点→401。
+
+        这里拦住"少传 api_url"这种改法——它不会报错，只会让 trace 静默发到别的区域。
+        """
+        from app.agents import tracing as tracing_mod
+        from app.core.config import settings
+
+        seen: dict[str, str] = {}
+
+        class _Spy:
+            def __init__(self, **kwargs):
+                seen.update(kwargs)
+
+        monkeypatch.setattr(settings, "langsmith_endpoint", "https://apac.example.com")
+        monkeypatch.setattr(settings, "langsmith_api_key", "k-1")
+        monkeypatch.setattr("langsmith.Client", _Spy)
+        monkeypatch.setattr(tracing_mod, "_client", None)
+        try:
+            tracing_mod.get_client()
+        finally:
+            monkeypatch.setattr(tracing_mod, "_client", None)
+        assert seen == {"api_url": "https://apac.example.com", "api_key": "k-1"}
+
+    def test_finish_uses_update_run(self, monkeypatch):
+        """回归测试：收尾必须走 update_run，不能靠再 post 一次。
+
+        `post()` 是 create_run，同一个 id 建两次时服务端不保证补上 end_time——实测约一半
+        的 trace 根节点永远 pending。这条用例把"改回 post"钉死在测试里。
+        """
+        from app.agents import tracing as tracing_mod
+        from app.core.config import settings
+
+        called: dict = {}
+
+        class _FakeRoot:
+            id = "run-1"
+
+            def __init__(self, **_kwargs):
+                pass
+
+            def post(self):
+                called["post"] = called.get("post", 0) + 1
+
+            def create_child(self, **_kwargs):
+                return None
+
+            def end(self, **kwargs):
+                called["end"] = kwargs
+
+        class _FakeClient:
+            def update_run(self, run_id, **kwargs):
+                called["update_run"] = (run_id, kwargs)
+
+        monkeypatch.setattr(settings, "langsmith_tracing", True)
+        monkeypatch.setattr(settings, "langsmith_api_key", "k-1")
+        monkeypatch.setattr("langsmith.run_trees.RunTree", _FakeRoot)
+        monkeypatch.setattr(tracing_mod, "get_client", lambda: _FakeClient())
+
+        trace = AgentTrace(agent_id="dispatch", question="q")
+        assert trace.online is True
+        trace.finish(outputs={"ok": 1})
+
+        run_id, kwargs = called["update_run"]
+        assert run_id == "run-1"
+        assert kwargs["outputs"] == {"ok": 1}
+        assert kwargs["end_time"] is not None
 
 
 class TestClean:

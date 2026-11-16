@@ -96,13 +96,20 @@ class Settings(BaseSettings):
     # 查询改写：多轮追问转独立问句（chat）＋ 同义扩写（评估/检索页可选开关）
     rag_rewrite_enabled: bool = True
 
-    # ---- LangSmith（阶段三起使用；APAC 端点缺一不可）----
+    # ---- LangSmith（APAC 端点缺一不可）----
     langsmith_tracing: bool = False
+    # API 端点：亚太区 key 打到美国端点会 401，SDK 也靠这个值决定往哪发
     langsmith_endpoint: str = "https://apac.api.smith.langchain.com"
     langsmith_api_key: str = ""
     langsmith_project: str = "smartdesk"
-    # 项目页地址（形如 https://apac.smith.langchain.com/o/<org>/projects/p/<project>）：
-    # 运行台的 trace 跳转靠它拼 run 链接；留空则只显示 run id，不拼假链接
+    # 控制台地址（与 API 端点不同域：API 是 apac.api.*，控制台是 apac.*）
+    langsmith_web_url: str = "https://apac.smith.langchain.com"
+    # 组织 id 与项目 id：run 深链是 /o/<org>/projects/p/<project>/r/<run>，
+    # 这两段 id 只能从控制台地址栏取，无法由项目名推导
+    langsmith_org_id: str = ""
+    langsmith_project_id: str = ""
+    # 项目页地址整段覆盖（不想配 id 时可以直接粘 URL）；留空则用上面三段拼，
+    # 拼不出来就只显示 run id，不生成可能 404 的链接
     langsmith_project_url: str = ""
 
     # ---- 智能体执行边界（agent_spec A-06）----

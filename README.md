@@ -93,13 +93,35 @@ cd backend && uv run alembic upgrade head        # 建 ai_agent_config、ai_exec
   （直接掐断会丢掉已查到的信息）；工具失败如实回"系统不可用"，不装成功。
 - **可观测**：每次运行写 `ai_exec_record`（模型/耗时/工具次数/步数/状态/`langsmith_run_id`）。
   决策内容只在 LangSmith（APAC），本地只存 span 骨架（名称/类型/耗时/状态）。
-  span 命名：`agent:<id>` → `llm:<用途>` / `tool:<name>` / `skill:<name>`，LangGraph 节点名即步骤名。
+  span 命名：`agent:<id>`（根）→ `skill:<架构/能力>` → `llm:<用途>` / `tool:<name>`，
+  LangGraph 节点名即步骤名；嵌套 span 在 trace 里是真父子关系，不是压平的一层。
   未配 `LANGSMITH_API_KEY` 时 `run_id` 为空、页面显示"未接入"，不生成假 id。
+
 - **模型服务**：`/api/v1/models` 增删改查 + 设默认 + 连通性测试。密钥只存**环境变量名**
   （`api_key_env`），运行时从 `.env` 取；默认模型全局唯一由 Service 保证，默认模型与
   被智能体引用的模型不可删。测试按真实调用路径打一次最小请求，测出来的"可用"才等于"能用"。
 - **权限**：`agent:run`（跑与看记录，一线也有）、`agent:manage`（改启停与提示词）、
   `model:manage`（模型配置与测试，测试接口也挂它，避免变成任意 URL 探测口）。
+
+## LangSmith 接入（APAC）
+
+```bash
+cd backend && uv run python -m app.cli.langsmith_check          # 自检：真发一条 trace 并回读
+cd backend && uv run python -m app.cli.langsmith_check --dry-run # 只看配置，不发请求
+```
+
+自检分四段，每段给出可执行结论：配置齐全 → 能写入 → 能回读（含 project_id）→ 链接能拼。
+出问题直接指向原因，不用去猜"为什么页面上有个 run 却点不开"。
+
+- **端点必须显式传**：`.env` 由 pydantic-settings 解析进 `settings`，**不写回 `os.environ`**，
+  而 SDK 只认环境变量——只填 key 的话它会退回默认的美国端点，APAC 的 key 打过去 401。
+  所以 `get_client()` 显式构造 `Client(api_url=settings.langsmith_endpoint, ...)`。
+- **收尾用 `update_run`，不是再 `post()` 一次**：`post()` 走 `create_run`，同一个 run id
+  创建两次时服务端不保证补上 `end_time`，实测约一半 trace 根节点永远 `pending`（子 span
+  全绿、根节点灰着）。`update_run` 是"结束一个已存在的 run"的官方入口，实测稳定。
+  这两条都有回归测试钉着（`tests/test_agent_tools.py::TestTrace`）。
+- **链接靠两段 uuid**：`/o/<org-id>/projects/p/<project-id>/r/<run-id>`。项目首次上报时
+  自动创建，`project-id` 从自检输出里抄，填进 `LANGSMITH_PROJECT_ID` 即可。
 
 ## 混合检索与查询改写（阶段二）
 

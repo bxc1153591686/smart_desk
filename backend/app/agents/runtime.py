@@ -186,7 +186,10 @@ class AgentRuntime:
         system_prompt = prompt or spec.default_prompt
 
         try:
-            with trace.span(f"agent:{agent_id}", "agent", detail=spec.arch_label):
+            # 这一层是"架构执行段"，不是根节点：根已经是 agent:<id>（由 AgentTrace 建），
+            # 再叫一遍 agent:<id> 在 LangSmith 树里就是自己套自己。按规范用 skill:<name>
+            # 表示"跑了哪种能力"，detail 里保留中文架构名。
+            with trace.span(f"skill:{spec.arch}", "skill", detail=spec.arch_label):
                 if spec.arch == "react":
                     out = await self._react(
                         spec, question, system_prompt, model, history, trace, usage

@@ -18,6 +18,7 @@ dependencies = [
     "pypdf>=5.0.0",
     # MCP 2.x：FastMCP 已更名 MCPServer，1.x 的 import 路径不再可用
     "mcp>=2.3.0,<3",
+    "langsmith>=0.3.0",
 ]
 
 [dependency-groups]
