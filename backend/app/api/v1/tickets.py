@@ -8,7 +8,8 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi.responses import Response
 
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.response import ApiResponse, PageResult
@@ -22,6 +23,7 @@ from app.schemas.ticket import (
     ReplyIn,
     TicketCreateIn,
     TicketDetailOut,
+    TicketImportResult,
     TicketOut,
     TicketStatsOut,
     TicketUpdateIn,
@@ -29,6 +31,7 @@ from app.schemas.ticket import (
 from app.services.ticket_service import TicketService
 from app.utils.pagination import PageDep
 from app.utils.request import client_ip
+from app.utils.ticket_import import parse_ticket_file
 
 router = APIRouter(prefix="/tickets", tags=["工单"])
 
@@ -90,6 +93,34 @@ async def confirm_batch(
     data: BatchConfirmIn, db: DbSession, user: CanAssign, request: Request
 ) -> ApiResponse[BatchOut]:
     return ApiResponse.ok(await TicketService(db).confirm_batch(data, user, client_ip(request)))
+
+
+@router.get("/import/template", summary="下载工单导入模板（CSV）")
+async def download_import_template(_: CanAssign) -> Response:
+    """表头同时给中英文，用户照着填即可；BOM 让 Excel 直接认中文不乱码。"""
+    content = "\ufeff标题,描述,专业组,园区\n打印机又坏了,前台打印机卡纸,desk,总部园区\n"
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="ticket-import-template.csv"'},
+    )
+
+
+@router.post("/import", summary="批量导入工单（CSV/Excel，人工确认点）")
+async def import_tickets(
+    file: Annotated[UploadFile, File(description="CSV 或 XLSX 文件")],
+    db: DbSession,
+    user: CanAssign,
+    request: Request,
+) -> ApiResponse[TicketImportResult]:
+    data = await file.read()
+    # 5MB 上限：500 行文本远用不到这么多，挡住误传的整本工作簿拖慢请求
+    if len(data) > 5 * 1024 * 1024:
+        from app.core.exceptions import BizException, ErrorCode
+
+        raise BizException(ErrorCode.PARAM_INVALID, "文件超过 5MB，请拆分后重试")
+    rows = parse_ticket_file(data, file.filename or "")
+    return ApiResponse.ok(await TicketService(db).import_tickets(rows, user, client_ip(request)))
 
 
 @router.get("/assignees", summary="可指派人员（分派台选人用）")

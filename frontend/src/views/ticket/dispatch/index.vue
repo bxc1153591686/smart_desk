@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { systemApi } from '@/api/system'
-import { ticketApi, type Assignee, type BatchItem, type RecommendResult, type TicketDetail, type TicketItem, type TicketStats } from '@/api/ticket'
+import { ticketApi, type Assignee, type BatchItem, type RecommendResult, type TicketDetail, type TicketImportResult, type TicketItem, type TicketStats } from '@/api/ticket'
 import type { DictItem } from '@/api/types'
 import { usePagination } from '@/composables/usePagination'
 import { formatTime } from '@/utils/format'
@@ -141,6 +141,91 @@ async function adopt(): Promise<void> {
   } finally {
     adopting.value = false
   }
+}
+
+// ---------------- 处理流转（补齐 assigned→回复→待复核） ----------------
+const handleVisible = ref(false)
+const handleSubmitting = ref(false)
+const handleRow = ref<TicketItem | null>(null)
+const replyContent = ref('')
+
+function openHandle(row: TicketItem): void {
+  handleRow.value = row
+  replyContent.value = ''
+  handleVisible.value = true
+}
+
+async function doReply(): Promise<void> {
+  if (!handleRow.value) return
+  if (!replyContent.value.trim()) {
+    ElMessage.warning('请填写处理/回复内容')
+    return
+  }
+  handleSubmitting.value = true
+  try {
+    // reply 接受 assigned 与 processing，直接把工单推进到「已回复」
+    await ticketApi.reply(handleRow.value.id, replyContent.value.trim())
+    ElMessage.success('已回复，接下来点「提交复核」送二线')
+    handleVisible.value = false
+    await Promise.all([load(), refreshAll()])
+  } finally {
+    handleSubmitting.value = false
+  }
+}
+
+async function doSubmitReview(row: TicketItem): Promise<void> {
+  await ticketApi.submitReview(row.id)
+  ElMessage.success(`已提交复核，二线复核页可见 ${row.ticket_no}`)
+  await Promise.all([load(), refreshAll()])
+}
+
+// ---------------- 批量导入 ----------------
+const importVisible = ref(false)
+const importFile = ref<File | null>(null)
+const importResult = ref<TicketImportResult | null>(null)
+const importing = ref(false)
+
+function openImport(): void {
+  importFile.value = null
+  importResult.value = null
+  importVisible.value = true
+}
+
+function onPickChange(uploadFile: { raw: File }): void {
+  const file = uploadFile.raw
+  if (!/\.(csv|xlsx|xlsm)$/i.test(file.name)) {
+    ElMessage.warning('仅支持 .csv / .xlsx 文件')
+    importFile.value = null
+    return
+  }
+  importFile.value = file
+}
+
+async function doImport(): Promise<void> {
+  if (!importFile.value) {
+    ElMessage.warning('请先选择文件')
+    return
+  }
+  importing.value = true
+  try {
+    importResult.value = await ticketApi.importTickets(importFile.value)
+    const r = importResult.value
+    if (r.failed === 0) ElMessage.success(`成功导入 ${r.created} 张工单`)
+    else ElMessage.warning(`导入完成：成功 ${r.created}，失败 ${r.failed}`)
+    await Promise.all([load(), refreshAll()])
+  } finally {
+    importing.value = false
+  }
+}
+
+async function downloadTemplate(): Promise<void> {
+  const blob = await ticketApi.downloadTemplate()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'ticket-import-template.csv'
+  a.click()
+  URL.revokeObjectURL(url)
 }
 
 // ---------------- 详情抽屉 ----------------
@@ -319,6 +404,10 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
         <el-button type="primary" @click="reset">查询</el-button>
         <el-button @click="resetFilters">重置</el-button>
         <div class="spacer" />
+        <el-button plain @click="downloadTemplate">下载模板</el-button>
+        <el-button plain @click="openImport">
+          <el-icon><Upload /></el-icon>批量导入
+        </el-button>
         <el-button type="primary" plain @click="createVisible = true">
           <el-icon><Plus /></el-icon>新建工单
         </el-button>
@@ -355,7 +444,7 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
         <el-table-column label="创建时间" width="140">
           <template #default="{ row }">{{ formatTime(row.create_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="row.status === 'pending' || row.status === 'assigned'"
@@ -364,6 +453,22 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
               @click="openRecommend(row)"
             >
               {{ row.status === 'pending' ? '推荐' : '改派' }}
+            </el-button>
+            <el-button
+              v-if="row.status === 'assigned' || row.status === 'processing'"
+              link
+              type="success"
+              @click="openHandle(row)"
+            >
+              回复
+            </el-button>
+            <el-button
+              v-if="row.status === 'replied'"
+              link
+              type="warning"
+              @click="doSubmitReview(row)"
+            >
+              提交复核
             </el-button>
             <el-button link @click="openDetail(row)">详情</el-button>
           </template>
@@ -570,6 +675,81 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
         <el-button type="primary" :loading="creating" @click="submitCreate">提交</el-button>
       </template>
     </el-dialog>
+
+    <!-- 批量导入 -->
+    <el-dialog v-model="importVisible" title="批量导入工单" width="620px" destroy-on-close>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="支持 .csv / .xlsx；列：标题（必填）、描述、专业组、园区。标题以外的列可留空，专业组留空按规则自动判定。"
+        class="tip"
+      />
+      <div class="import-actions">
+        <el-upload
+          :auto-upload="false"
+          :show-file-list="false"
+          :on-change="onPickChange"
+          accept=".csv,.xlsx"
+        >
+          <el-button type="primary" plain>选择文件</el-button>
+        </el-upload>
+        <span class="import-file">{{ importFile?.name ?? '未选择文件' }}</span>
+        <el-button link type="primary" @click="downloadTemplate">下载模板</el-button>
+      </div>
+
+      <template v-if="importResult">
+        <el-divider content-position="left">导入结果</el-divider>
+        <el-descriptions :column="3" border size="small" class="import-summary">
+          <el-descriptions-item label="数据行">{{ importResult.total }}</el-descriptions-item>
+          <el-descriptions-item label="成功">
+            <span class="ok">{{ importResult.created }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="失败">
+            <span :class="{ danger: importResult.failed > 0 }">{{ importResult.failed }}</span>
+          </el-descriptions-item>
+        </el-descriptions>
+        <div v-if="importResult.errors.length" class="import-errors">
+          <div v-for="e in importResult.errors" :key="e.row" class="import-error">
+            第 {{ e.row }} 行：{{ e.reason }}
+          </div>
+        </div>
+      </template>
+
+      <template #footer>
+        <el-button @click="importVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="importing" :disabled="!importFile" @click="doImport">
+          开始导入
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 处理回复 -->
+    <el-dialog v-model="handleVisible" title="填写处理 / 回复方案" width="560px" destroy-on-close>
+      <div v-if="handleRow" class="handle-head">
+        <div class="drawer-no">{{ handleRow.ticket_no }}</div>
+        <div class="drawer-title">{{ handleRow.title }}</div>
+      </div>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="写明实际处理方案或按历史方案回复。提交后工单变为「已回复」，再到列表点「提交复核」即可送二线。"
+        class="tip"
+      />
+      <el-input
+        v-model="replyContent"
+        type="textarea"
+        :rows="6"
+        maxlength="2000"
+        show-word-limit
+        placeholder="例：先确认本机可访问 vpn.company.com:443；若提示证书错误，按系统时间校准后重试。"
+      />
+      <template #footer>
+        <el-button @click="handleVisible = false">取消</el-button>
+        <el-button type="primary" :loading="handleSubmitting" @click="doReply">提交回复</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -770,5 +950,47 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
   color: var(--sd-text-sub);
   line-height: 1.6;
   margin-top: 2px;
+}
+
+.import-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0;
+}
+
+.import-file {
+  color: var(--sd-text-sub);
+  font-size: 13px;
+}
+
+.import-summary {
+  margin-bottom: 10px;
+}
+
+.import-errors {
+  max-height: 200px;
+  overflow: auto;
+  border: 1px solid var(--sd-border);
+  border-radius: var(--sd-radius);
+  padding: 6px 10px;
+}
+
+.import-error {
+  font-size: 12px;
+  color: var(--sd-danger);
+  line-height: 1.8;
+}
+
+.ok {
+  color: var(--sd-success, #529b2e);
+}
+
+.danger {
+  color: var(--sd-danger);
+}
+
+.handle-head {
+  margin-bottom: 12px;
 }
 </style>

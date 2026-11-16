@@ -159,3 +159,22 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
+
+def validate_required_settings(cfg: Settings | None = None) -> list[str]:
+    """启动自检：返回缺失的关键配置说明，空列表表示就绪。
+
+    只判断"有没有配"，不连库、不发网络请求——数据库还没起属于另一类故障，
+    报错必须能和"配置没填"区分开，否则排障方向会被带偏。
+    """
+    cfg = cfg or settings
+    problems: list[str] = []
+    if not cfg.database_url and not cfg.mysql_password:
+        problems.append("数据库未配置：请填 DATABASE_URL 或 MYSQL_PASSWORD")
+    if cfg.embedding_provider == "dashscope" and not cfg.dashscope_api_key:
+        problems.append("EMBEDDING_PROVIDER=dashscope 但未填 DASHSCOPE_API_KEY")
+    if cfg.llm_provider == "dashscope" and not cfg.dashscope_api_key:
+        problems.append("LLM_PROVIDER=dashscope 但未填 DASHSCOPE_API_KEY")
+    if cfg.rag_rerank_provider == "dashscope" and not cfg.dashscope_api_key:
+        problems.append("RAG_RERANK_PROVIDER=dashscope 但未填 DASHSCOPE_API_KEY")
+    return problems

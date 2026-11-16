@@ -217,7 +217,10 @@ class UserService:
     async def _guard_last_admin(self, user: SysUser, role: SysRole | None, action: str) -> None:
         if role is None or role.code != ADMIN_ROLE_CODE:
             return
-        if await self.repo.count_active_by_role(role.id) <= 1:
+        # 行锁读出当前启用管理员，锁一直持有到本方法后续的 commit。
+        # 这样并发的两个删除/降级请求不会各自数到 2 个管理员后把所有管理员清空。
+        active_ids = await self.repo.active_admin_ids_for_update(role.id)
+        if len(active_ids) <= 1:
             raise BizException(
                 ErrorCode.PARAM_INVALID, f"系统至少保留一个启用的管理员，无法{action}"
             )

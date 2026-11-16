@@ -120,6 +120,23 @@ function Wait-Http {
     return $false
 }
 
+# 严格就绪探测：和 Wait-Http 不同，4xx/5xx 不算存活——业务就绪端点用 503 表达
+# "进程在但依赖没好"，这种必须判未就绪，否则 /health/ready 的 SELECT 1 就白探了。
+function Wait-HttpOk {
+    param([int]$Port, [string]$Path = '/', [int]$Seconds = 90)
+    $url = 'http://127.0.0.1:{0}{1}' -f $Port, $Path
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 5
+            if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300) { return $true }
+        }
+        catch { Start-Sleep -Milliseconds 800; continue }
+        Start-Sleep -Milliseconds 800
+    }
+    return $false
+}
+
 function Stop-PortOwner {
     param([int]$Port, [string]$Label)
 
@@ -167,6 +184,61 @@ function Stop-ProjectOrphans {
     if ($found -eq 0) { Write-Host '  [--] 没有不占端口的残留进程' -ForegroundColor DarkGray }
 }
 
+# 日志单调增长会吃满磁盘：超过上限就截断、只留尾部（报错通常都在最后几行）。
+# 在 Start-Logged 里、拉起新进程之前调用——那时旧进程已被 Stop-* 清掉，文件没有占用句柄。
+function Limit-LogSize {
+    param([string]$Path, [int]$MaxBytes = 5MB)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $len = (Get-Item -LiteralPath $Path).Length
+    if ($len -le $MaxBytes) { return }
+    $stream = [System.IO.File]::Open(
+        $Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::ReadWrite
+    )
+    try {
+        [void]$stream.Seek($len - $MaxBytes, [System.IO.SeekOrigin]::Begin)
+        $buffer = New-Object byte[] $MaxBytes
+        $read = $stream.Read($buffer, 0, $MaxBytes)
+        $stream.SetLength(0)
+        [void]$stream.Seek(0, [System.IO.SeekOrigin]::Begin)
+        $stream.Write($buffer, 0, $read)
+    }
+    finally { $stream.Dispose() }
+    Write-Host ('  [--] 日志 {0} 超过 5MB，已截断保留尾部' -f (Split-Path $Path -Leaf)) `
+        -ForegroundColor DarkGray
+}
+
+# 按启动时写入的 PID 清理残留：bat 用 cd /d 启动，python 命令行不含项目路径，
+# Stop-ProjectOrphans 的路径匹配抓不到它们。PID + 进程启动时间双校验，避免
+# PID 被系统回收后误杀无关进程——时间对不上就只删过期 pid 文件、绝不动进程。
+function Stop-RecordedPids {
+    $files = Get-ChildItem -Path $LogDir -Filter 'run-*.pid' -ErrorAction SilentlyContinue
+    foreach ($f in $files) {
+        $raw = (Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Select-Object -First 1)
+        $parts = @(($raw -split '\|') | Where-Object { $_ -ne '' })
+        if ($parts.Count -lt 2 -or $parts[0] -notmatch '^\d+$' -or $parts[1] -notmatch '^\d+$') {
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+            continue
+        }
+        $targetPid = [int]$parts[0]
+        $savedTicks = [long]$parts[1]
+        $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+        if ($null -eq $proc) {
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+            continue
+        }
+        if ($proc.StartTime.Ticks -ne $savedTicks) {
+            # PID 已被复用给别的进程：只清掉过期记录，不动这个进程
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+            continue
+        }
+        Write-Host ('  [--] 按 PID 结束残留 {0}(pid {1})' -f $proc.ProcessName, $targetPid) `
+            -ForegroundColor Yellow
+        & taskkill /PID $targetPid /T /F 2>&1 | Out-Null
+        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # ---------------------------------------------------------------- 启动
 function Start-Logged {
     param(
@@ -180,6 +252,9 @@ function Start-Logged {
     if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
     $outLog = Join-Path $LogDir ('{0}.out.log' -f $Name)
     $errLog = Join-Path $LogDir ('{0}.err.log' -f $Name)
+    # 拉起新进程前先给旧日志瘦身：此刻旧进程已被 Stop-* 清掉，文件无占用句柄
+    Limit-LogSize -Path $outLog
+    Limit-LogSize -Path $errLog
 
     # 为什么绕一圈走 .bat：
     # 直起（Start-Process + -RedirectStandardOutput）时子进程跟启动它的控制台绑在一起，
@@ -200,7 +275,11 @@ function Start-Logged {
     $batPath = Join-Path $LogDir ('run-{0}.bat' -f $Name)
     Set-Content -Path $batPath -Value $lines -Encoding Ascii
 
-    Start-Process -FilePath $batPath -WorkingDirectory $WorkDir -WindowStyle Hidden | Out-Null
+    $proc = Start-Process -FilePath $batPath -WorkingDirectory $WorkDir -WindowStyle Hidden -PassThru
+    # 记录 PID + 启动时间 ticks：停止时按此精确清理，不占端口的残留也能抓到。
+    # bat 用 cd /d 启动后 python 命令行不含项目路径，纯命令行匹配会漏掉这些进程。
+    $pidFile = Join-Path $LogDir ('run-{0}.pid' -f $Name)
+    '{0}|{1}' -f $proc.Id, $proc.StartTime.Ticks | Set-Content -Path $pidFile -Encoding Ascii
     Write-Host ('  {0,-4} 已拉起（日志 logs\{0}.out.log）' -f $Name) -ForegroundColor Green
 }
 
@@ -255,6 +334,8 @@ Stop-PortOwner -Port $API_PORT -Label '后端 API'
 Stop-PortOwner -Port $MCP_PORT -Label 'MCP 工具'
 Stop-PortOwner -Port $WEB_PORT -Label '前端界面'
 Stop-ProjectOrphans
+# 最后按记录 PID 兜底清理（含不占端口的残留），PID+启动时间双校验防误杀
+Stop-RecordedPids
 
 if ($Stop) {
     Write-Host ''
@@ -295,15 +376,19 @@ Write-Host ''
 Write-Host '== 健康检查 ==' -ForegroundColor Cyan
 
 $ok = $true
-if (Wait-TcpListen -Port $MCP_PORT -Seconds 40) {
+# MCP 是 streamable-http，/mcp 即使返回 400（GET 无 initialize 体）也说明 HTTP 层在应答；
+# 只查 TCP 会把"端口通了但 HTTP 层没起来"误判成就绪。Wait-Http 把任何 HTTP 响应都当存活。
+if (Wait-Http -Port $MCP_PORT -Path '/mcp' -Seconds 40) {
     Write-Host ('  MCP    127.0.0.1:{0}/mcp 就绪' -f $MCP_PORT) -ForegroundColor Green
 }
 else {
     Write-Host '  MCP 未就绪，看 logs\mcp.err.log' -ForegroundColor Red; $ok = $false
 }
 
-if (Wait-Http -Port $API_PORT -Path '/docs' -Seconds 90) {
-    Write-Host ('  后端    http://127.0.0.1:{0}/docs 就绪' -f $API_PORT) -ForegroundColor Green
+# 探业务就绪端点（含数据库 SELECT 1），而不是只探 /docs：后者只要 ASGI 起来就返回 200，
+# 会出现"文档能打开但连不上库"却报全部就绪的假阳性。
+if (Wait-HttpOk -Port $API_PORT -Path '/health/ready' -Seconds 90) {
+    Write-Host ('  后端    http://127.0.0.1:{0}/health/ready 就绪' -f $API_PORT) -ForegroundColor Green
 }
 else {
     Write-Host '  后端未就绪，看 logs\api.err.log' -ForegroundColor Red; $ok = $false

@@ -1,3 +1,10 @@
+-- ============================================================================
+-- 仅首次执行（非幂等）！
+-- 本文件由 alembic 迁移导出，CREATE TABLE / CREATE INDEX 均无 IF NOT EXISTS，
+-- 且末尾 INSERT alembic_version 无 ON DUPLICATE KEY。重复执行会因对象已存在报错。
+-- 初始化一次即可；后续结构变更走新的 alembic 迁移，不要重跑本文件。
+-- ============================================================================
+
 CREATE TABLE alembic_version (
     version_num VARCHAR(32) NOT NULL, 
     CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)

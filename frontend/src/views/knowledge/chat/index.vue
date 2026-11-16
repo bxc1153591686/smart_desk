@@ -131,9 +131,10 @@ async function ask(text?: string): Promise<void> {
     current.value = res.session
     touchSession(res.session)
   } catch {
-    // 请求层已弹过错误提示：这里把问题放回输入框，用户改一下就能重发
+    // 请求层已弹过错误提示：移除临时气泡（成功路径已用 res.question 替换掉它，这里只会在失败时命中），
+    // 并把问题放回输入框，避免重试时在历史里堆积重复问题
     const idx = messages.value.findIndex((m) => m.id === tempId)
-    if (idx >= 0) messages.value[idx].note = '未发出，可修改后重新发送'
+    if (idx >= 0) messages.value.splice(idx, 1)
     if (!draft.value) draft.value = question
   } finally {
     sending.value = false

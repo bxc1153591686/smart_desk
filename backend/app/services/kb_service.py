@@ -411,11 +411,11 @@ class KbService:
         # ---- 回 MySQL 取正文与文档名：Chroma 只当索引，两处文本不允许不一致 ----
         rows = await self.repo.chunks_by_ids([c.chunk_id for c in top])
         by_id = {r.id: r for r in rows}
-        docs_map: dict[int, RagDocument] = {}
-        for did in {r.document_id for r in rows}:
-            d = await self.repo.get_document(did)
-            if d is not None:  # 软删除的文档即使还有残留向量也不返回（R-08）
-                docs_map[did] = d
+        # 一次批量回表取文档，替代"命中一条查一次"的 N+1（top 最多 20 条）；
+        # documents_by_ids 已过滤 is_deleted，软删除文档的残留向量依旧带不出来（R-08）。
+        docs_map: dict[int, RagDocument] = {
+            d.id: d for d in await self.repo.documents_by_ids([r.document_id for r in rows])
+        }
 
         items: list[KbSearchHit] = []
         for cand in top:

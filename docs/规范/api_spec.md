@@ -8,10 +8,16 @@
 | 方法 | 路径 | 说明 |
 | - | - | - |
 | POST | /api/v1/auth/register / login / refresh | 注册、登录、刷新 |
+| GET | /health, /health/ready | 存活探针（不查库）；就绪探针（含数据库 SELECT 1，失败 503） |
 | CRUD | /api/v1/users, /users/{id} | 用户管理（分页/筛选） |
 | CRUD | /api/v1/tickets, /tickets/{id} | 工单 CRUD；GET 支持 status/group/keyword 筛选 |
 | POST | /api/v1/tickets/{id}/recommend | 分派推荐 Agent 触发 |
-| POST | /api/v1/tickets/{id}/adopt | 采纳（改派/按历史方案回复）【人工确认点】 |
+| POST | /api/v1/tickets/{id}/adopt | 采纳/改派【人工确认点】 |
+| POST | /api/v1/tickets/{id}/start | 开始处理（assigned→processing） |
+| POST | /api/v1/tickets/{id}/reply | 按历史方案回复（→replied） |
+| POST | /api/v1/tickets/{id}/submit-review | 提交二线复核（replied→reviewing） |
+| GET | /api/v1/tickets/import/template | 下载 CSV 导入模板 |
+| POST | /api/v1/tickets/import | 批量导入工单（CSV/XLSX，需 ticket:assign；逐行校验、部分成功） |
 | POST | /api/v1/tickets/batches/confirm | 同源批量合并确认【人工确认点】（另见 /batches/scan） |
 | POST | /api/v1/tickets/{id}/effectiveness | 二线有效性回填【人工确认点】 |
 | CRUD | /api/v1/faq/candidates, /faq/versions | 候选管理与版本对比 |

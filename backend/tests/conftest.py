@@ -11,11 +11,34 @@ ASGITransport 在同一事件循环内直连 app，行为与线上 uvicorn 一�
 用 monkeypatch 打开。
 """
 
+import os
+import shutil
+import tempfile
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.core.config import settings
-from app.main import app
+# ---------------------------------------------------------------- 测试环境隔离
+# 必须在导入 app（进而创建 settings 单例与数据库 engine）之前设定：
+# pydantic-settings 中环境变量优先于 .env 文件，setdefault 不会覆盖外部显式指定值。
+# 目的：即使将来新增了会访问 API/DB 的测试，也只会打到测试库与临时目录，不会污染开发数据。
+# 注意：不能把 APP_ENV 全局设为 "test"——test_embedder 断言 app_env != "test"，
+# stub 由各用例自行 monkeypatch 开启；这里只隔离"副作用落点"。
+_TEST_TMP = tempfile.mkdtemp(prefix="smartdesk-pytest-")
+os.environ.setdefault(
+    "DATABASE_URL", "mysql+aiomysql://test:test@127.0.0.1:3306/smartdesk_test?charset=utf8mb4"
+)
+os.environ.setdefault("CHROMA_PERSIST_DIR", os.path.join(_TEST_TMP, "chroma"))
+os.environ.setdefault("KB_UPLOAD_DIR", os.path.join(_TEST_TMP, "kb"))
+
+from app.core.config import settings  # noqa: E402 —— 依赖上面的环境隔离先执行
+from app.main import app  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _cleanup_test_dirs():
+    yield
+    shutil.rmtree(_TEST_TMP, ignore_errors=True)
 
 
 @pytest.fixture(scope="session", autouse=True)

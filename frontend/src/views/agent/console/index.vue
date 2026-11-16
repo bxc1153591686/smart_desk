@@ -20,6 +20,16 @@ const STATUS: Record<string, { label: string; type: 'success' | 'warning' | 'dan
   fail: { label: '失败', type: 'danger' },
 }
 
+/**
+ * trace 链接复用同一个标签页：固定 window name，多次点击只刷新同一个 LangSmith 标签，
+ * 不再每点一次堆一个新 tab（演示时连点十几次会把浏览器撑满）。
+ */
+function openTrace(url: string): void {
+  // 不能用 noopener/noreferrer：带这两个标志时部分浏览器会为每个 name 新建浏览上下文，
+  // 反而失去复用效果。目标是打开站外的 LangSmith 只读页面，保留 opener 的风险可接受。
+  window.open(url, 'smartdesk-trace')
+}
+
 const agents = ref<AgentItem[]>([])
 const stats = ref<RunStats | null>(null)
 const filters = reactive({ agent_id: undefined as string | undefined, result_status: undefined as string | undefined })
@@ -210,7 +220,7 @@ const detailTotal = computed(() => {
           <span class="muted">工具 {{ result.tool_calls }} 次 · {{ result.steps }} 步 · {{ (result.cost_ms / 1000).toFixed(1) }}s</span>
           <span v-if="result.skill" class="muted">路由：{{ result.skill }}（{{ result.confidence }}）</span>
           <div class="spacer" />
-          <a v-if="result.trace_url" :href="result.trace_url" target="_blank" class="trace-link">查看 LangSmith</a>
+          <a v-if="result.trace_url" href="javascript:void(0)" class="trace-link" @click="openTrace(result.trace_url!)">查看 LangSmith</a>
           <span v-else class="muted mono">trace: {{ result.langsmith_run_id ?? '未接入' }}</span>
         </div>
 
@@ -315,7 +325,7 @@ const detailTotal = computed(() => {
         </el-table-column>
         <el-table-column label="trace" width="110">
           <template #default="{ row }">
-            <a v-if="row.trace_url" :href="row.trace_url" target="_blank" class="trace-link" @click.stop>
+            <a v-if="row.trace_url" href="javascript:void(0)" class="trace-link" @click.stop="openTrace(row.trace_url!)">
               打开
             </a>
             <span v-else class="muted mono">—</span>

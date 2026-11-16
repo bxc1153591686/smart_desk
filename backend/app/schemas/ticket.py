@@ -104,6 +104,21 @@ class EffectivenessIn(BaseModel):
     faq_candidate: bool = Field(default=False, description="是否建议沉淀为 FAQ 候选（阶段三生效）")
 
 
+class TicketImportError(BaseModel):
+    row: int = Field(description="失败行号（含表头，从 2 开始）")
+    reason: str = Field(description="失败原因")
+
+
+class TicketImportResult(BaseModel):
+    """批量导入结果：部分成功也照实返回，逐行列出失败原因。"""
+
+    total: int = Field(description="数据行数（不含表头）")
+    created: int = Field(description="成功建单数")
+    failed: int = Field(description="失败行数")
+    errors: list[TicketImportError] = Field(default_factory=list)
+    ticket_nos: list[str] = Field(default_factory=list, description="新建工单号")
+
+
 class BatchOut(BaseModel):
     id: int
     batch_no: str

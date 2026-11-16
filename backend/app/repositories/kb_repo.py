@@ -38,7 +38,7 @@ class KbRepository:
             await self.db.scalars(
                 select(RagDocument)
                 .where(*conds)
-                .order_by(RagDocument.create_at.desc())
+                .order_by(RagDocument.create_at.desc(), RagDocument.id.desc())
                 .offset(offset)
                 .limit(limit)
             )
@@ -81,6 +81,18 @@ class KbRepository:
             )
         ).scalar_one()
         return list(rows), total
+
+    async def documents_by_ids(self, document_ids: list[int]) -> list[RagDocument]:
+        """检索命中后一次性回表取文档：只取未软删的，口径与 get_document 一致。"""
+        ids = list({did for did in document_ids if did})
+        if not ids:
+            return []
+        rows = await self.db.scalars(
+            select(RagDocument).where(
+                RagDocument.id.in_(ids), RagDocument.is_deleted == 0
+            )
+        )
+        return list(rows.all())
 
     async def chunks_by_vector_ids(self, vector_ids: list[str]) -> list[RagChunk]:
         if not vector_ids:

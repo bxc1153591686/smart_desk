@@ -153,7 +153,13 @@ async function loadEntries(): Promise<void> {
     })
     entries.value = res.items
     entryTotal.value = res.total
-    if (!selected.value && res.items.length) {
+    // 搜索/翻页后结果集变了：选中项可能已被过滤掉，需要重新定位，避免右侧显示过期数据
+    if (!res.items.length) {
+      // 新结果为空，清空右侧详情
+      selected.value = null
+      versions.value = []
+    } else if (!selected.value || !res.items.some((e) => e.doc_key === selected.value?.doc_key)) {
+      // 没有选中项、或原选中项已不在新结果里，自动选中第一条
       await selectEntry(res.items[0])
     }
   } finally {

@@ -84,6 +84,19 @@ export interface TicketStats {
   reviewing: number
 }
 
+export interface TicketImportError {
+  row: number
+  reason: string
+}
+
+export interface TicketImportResult {
+  total: number
+  created: number
+  failed: number
+  errors: TicketImportError[]
+  ticket_nos: string[]
+}
+
 export interface Assignee {
   id: number
   name: string
@@ -129,6 +142,15 @@ export const ticketApi = {
 
   effectiveness: (id: number, data: { effective: boolean; reason?: string; note?: string; faq_candidate?: boolean }) =>
     request<TicketItem>({ url: `/tickets/${id}/effectiveness`, method: 'post', data }),
+
+  importTickets: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<TicketImportResult>({ url: '/tickets/import', method: 'post', data: form })
+  },
+
+  downloadTemplate: () =>
+    request<Blob>({ url: '/tickets/import/template', responseType: 'blob' }),
 
   batches: (status?: string) => request<BatchItem[]>({ url: '/tickets/batches', params: { status } }),
 

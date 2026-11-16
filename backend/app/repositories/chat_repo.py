@@ -36,7 +36,8 @@ class ChatRepository:
                 .where(*conds)
                 # last_message_at 可能为 null（刚建未提问），用 create_at 兜底排序
                 .order_by(
-                    func.coalesce(AiChatSession.last_message_at, AiChatSession.create_at).desc()
+                    func.coalesce(AiChatSession.last_message_at, AiChatSession.create_at).desc(),
+                    AiChatSession.id.desc(),
                 )
                 .offset(offset)
                 .limit(limit)

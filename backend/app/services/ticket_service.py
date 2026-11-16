@@ -9,6 +9,7 @@
 """
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +45,9 @@ from app.schemas.ticket import (
 from app.services import op_log_service, ticket_rules
 from app.services.ticket_rules import GROUP_LABEL, Recommendation
 from app.utils.desensitize import mask_name
+
+if TYPE_CHECKING:
+    from app.schemas.ticket import TicketImportResult
 
 STATUS_LABEL = {
     "pending": "待分派",
@@ -214,6 +218,51 @@ class TicketService:
         await self.db.refresh(ticket)
         groups = await self._group_map()
         return self._to_out(ticket, groups, {})
+
+    async def import_tickets(
+        self, rows: list[dict[str, str]], user: CurrentUser, ip: str | None
+    ) -> "TicketImportResult":
+        """批量建单：逐行复用 create()，保证与手动建单完全同一套规则。
+
+        每行独立事务（create 自己 commit）——一条坏数据不拖累整批，失败原因逐行回传。
+        不设"全有或全无"是刻意的：导入 200 单时让一线按错误清单补几行比重传整批快。
+        """
+        from app.schemas.ticket import TicketImportError, TicketImportResult
+
+        max_rows = 500
+        if len(rows) > max_rows:
+            raise BizException(
+                ErrorCode.PARAM_INVALID, f"单次最多导入 {max_rows} 条，当前 {len(rows)} 条"
+            )
+
+        errors: list[TicketImportError] = []
+        ticket_nos: list[str] = []
+        for idx, row in enumerate(rows, start=2):  # 2 = 跳过表头后的第一行
+            title = (row.get("title") or "").strip()
+            if not title:
+                errors.append(TicketImportError(row=idx, reason="标题为空"))
+                continue
+            try:
+                data = TicketCreateIn(
+                    title=title,
+                    description=row.get("description") or None,
+                    group_code=row.get("group_code") or None,
+                    reporter_campus=row.get("reporter_campus") or None,
+                )
+                out = await self.create(data, user, ip)
+                ticket_nos.append(out.ticket_no)
+            except BizException as exc:
+                errors.append(TicketImportError(row=idx, reason=exc.msg))
+            except Exception as exc:  # 单行意外错误也不能中断整批
+                errors.append(TicketImportError(row=idx, reason=f"建单失败：{type(exc).__name__}"))
+
+        return TicketImportResult(
+            total=len(rows),
+            created=len(ticket_nos),
+            failed=len(errors),
+            errors=errors,
+            ticket_nos=ticket_nos,
+        )
 
     async def update(
         self, ticket_id: int, data: TicketUpdateIn, user: CurrentUser, ip: str | None

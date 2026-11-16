@@ -41,7 +41,7 @@ class FaqRepository:
             await self.db.scalars(
                 select(BizFaqCandidate)
                 .where(*conds)
-                .order_by(BizFaqCandidate.create_at.desc())
+                .order_by(BizFaqCandidate.create_at.desc(), BizFaqCandidate.id.desc())
                 .offset(offset)
                 .limit(limit)
             )

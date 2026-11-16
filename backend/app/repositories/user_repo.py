@@ -58,8 +58,16 @@ class UserRepository:
         base = select(SysUser, SysRole.code, SysRole.name).join(
             SysRole, SysRole.id == SysUser.role_id
         )
+        # total 必须与 rows 用同一套 JOIN 口径：若按 SysUser 裸表 count，role_id
+        # 指向已软删/不存在角色的用户会算进 total 却不会出现在 rows 里，
+        # 分页就会出现"总数对不上、末页空行"。
         total = (
-            await self.db.execute(select(func.count()).select_from(SysUser).where(*conds))
+            await self.db.execute(
+                select(func.count())
+                .select_from(SysUser)
+                .join(SysRole, SysRole.id == SysUser.role_id)
+                .where(*conds)
+            )
         ).scalar_one()
         rows = (
             await self.db.execute(
@@ -88,6 +96,24 @@ class UserRepository:
             )
         )
         return (await self.db.execute(stmt)).scalar_one()
+
+    async def active_admin_ids_for_update(self, role_id: int) -> list[int]:
+        """行锁读出该角色下所有启用用户的主键，锁持有到调用方 commit 为止。
+
+        为什么不能用 count_active_by_role 做守卫：它是普通读，两个并发请求可能
+        同时数到 2 个管理员、各自删掉一个，结果一个都不剩（TOCTOU）。FOR UPDATE
+        把这段区间串行化，后到的请求会等前者提交后看到最终人数。
+        """
+        stmt = (
+            select(SysUser.id)
+            .where(
+                SysUser.role_id == role_id,
+                SysUser.status == 1,
+                SysUser.is_deleted == 0,
+            )
+            .with_for_update()
+        )
+        return list((await self.db.scalars(stmt)).all())
 
     def add(self, user: SysUser) -> SysUser:
         self.db.add(user)
