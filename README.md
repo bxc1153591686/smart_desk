@@ -52,24 +52,48 @@ mysql -uroot -p smartdesk < deploy/sql/03-seed-rbac.sql
 > 人工检查生成的脚本 → `upgrade head`。禁止直接手改数据库。
 
 ## 启动步骤
+
 ```bash
-# 环境变量（仓库根）
+# 一次性：环境变量（仓库根）
 cp .env.example .env      # 填入本机 MySQL 口令、模型 key、LangSmith key
 
+# 一条命令启动全部（清端口 → MCP 8765 → 后端 8000 → 前端 5173 → 健康检查）
+.\start.cmd
+```
+
+`start.cmd` 是 `start.ps1` 的包装（带 `-ExecutionPolicy Bypass`，双击也能跑）。
+三个服务各自写到一个 `logs\run-*.bat`，再用隐藏窗口执行，所以日志在
+`logs\{mcp,api,web}.{out,err}.log`，正常关掉终端也不影响它们。
+
+启动后若很快又变成"未运行"：先 `.\start.cmd -Status` 看状态，再看 `logs\*.err.log`。
+最常见的原因是端口被别的程序占着（脚本会直接报进程名，不会替你杀）。
+
+| 命令 | 作用 |
+| --- | --- |
+| `.\start.cmd` | 重启全部：先结束占用 8000/8765/5173 的进程，再启动 |
+| `.\start.cmd -Stop` | 全部停止（含不占端口的残留 node/python） |
+| `.\start.cmd -Status` | 只看谁在跑，不动进程 |
+
+只杀 `python` / `pythonw` / `node` 三类进程；端口若被别的程序占着，脚本报出进程名并退出，
+不替你判断"这端口能不能杀"。前端用 `--strictPort` 启动：5173 被占就让 vite 直接失败，
+免得它悄悄换到 5174 而健康检查查的是别的进程。
+
+### 手工启动（调试单个服务时）
+
+```bash
 # 后端（工作目录 backend/）
 uv run uvicorn app.main:app --reload --port 8000
-# 自验：curl http://127.0.0.1:8000/health  → {"code":0,"msg":"ok","data":{"status":"up",...}}
 # 文档：http://127.0.0.1:8000/docs
-
-# 测试与静态检查（工作目录 backend/）
-uv run pytest -q
-uv run ruff check . && uv run ruff format --check .
 
 # 前端（工作目录 frontend/）
 npm run dev
 
-# MCP 工具服务（阶段二起；只有要走协议时才需要单独起）
+# MCP 工具服务（工具走协议时才需要单独起；改了 tools.py 必须重启它）
 cd backend && uv run python -m app.mcp.server --port 8765
+
+# 测试与静态检查（工作目录 backend/）
+uv run pytest -q
+uv run ruff check . && uv run ruff format --check .
 ```
 
 ## 智能体平台（S8）

@@ -23,4 +23,6 @@ __pycache__/
 
 # 日志与系统文件
 *.log
+# start.ps1 启动的三个服务把日志写在 logs/ 下
+logs/
 .DS_Store
