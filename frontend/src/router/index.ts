@@ -64,19 +64,19 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'agent/models',
         name: 'agent-models',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/agent/models/index.vue'),
         meta: { title: '模型服务', icon: 'Cpu', group: '智能体平台', permission: 'model:manage' },
       },
       {
         path: 'agent/orchestration',
         name: 'agent-orchestration',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/agent/orchestration/index.vue'),
         meta: { title: '智能体编排', icon: 'Share', group: '智能体平台', permission: 'agent:manage' },
       },
       {
         path: 'agent/console',
         name: 'agent-console',
-        component: () => import('@/views/common/Placeholder.vue'),
+        component: () => import('@/views/agent/console/index.vue'),
         meta: { title: '运行台', icon: 'Monitor', group: '智能体平台', permission: 'agent:run' },
       },
       {
