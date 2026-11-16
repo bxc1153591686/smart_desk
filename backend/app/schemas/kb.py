@@ -20,6 +20,13 @@ class KbDocumentOut(BaseModel):
     create_at: datetime
 
 
+class KbNameCheckItem(BaseModel):
+    doc_name: str
+    exists: bool
+    document_id: int | None = None
+    status: str | None = None
+
+
 class KbChunkOut(BaseModel):
     id: int
     chunk_index: int

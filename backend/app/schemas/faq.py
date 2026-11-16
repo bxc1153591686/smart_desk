@@ -67,12 +67,28 @@ class FaqVersionOut(BaseModel):
     create_at: datetime
 
 
+class FaqEntryCreateIn(BaseModel):
+    """管理员手工新增 FAQ：不进入候选复核，直接生效为 v1。"""
+
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class FaqEntryUpdateIn(BaseModel):
+    """管理员编辑 FAQ：不原地改版本，生成 v(n+1)，旧版本保留可对比。"""
+
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=4000)
+
+
 class FaqEntryOut(BaseModel):
     """版本库条目行：一个 doc_key 一行，展示现行版本（version_no 最大者）。"""
 
     doc_key: str
     latest_version: int
     title: str
+    content: str = Field(default="", description="现行版本正文，供列表预览与问答召回")
+    source: str = Field(default="ticket", description="ticket 工单沉淀 / manual 管理员手工录入")
     effective_at: datetime | None = None
     create_at: datetime
 

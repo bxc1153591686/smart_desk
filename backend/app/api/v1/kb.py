@@ -19,6 +19,7 @@ from app.rag import rewrite
 from app.schemas.kb import (
     KbChunksOut,
     KbDocumentOut,
+    KbNameCheckItem,
     KbReindexIn,
     KbSearchOut,
     KbStatsOut,
@@ -45,6 +46,26 @@ async def list_documents(
         offset=page.offset, limit=page.limit, status=status, keyword=keyword
     )
     return ApiResponse.ok(page.wrap(items, total))
+
+
+@router.post("/documents/check-names", summary="上传前批量查重（只查不写）")
+async def check_names(
+    names: list[str], db: DbSession, _: CanManage
+) -> ApiResponse[list[KbNameCheckItem]]:
+    if len(names) > 200:
+        return ApiResponse.ok([])
+    found = await KbService(db).repo.find_by_names(names)
+    return ApiResponse.ok(
+        [
+            KbNameCheckItem(
+                doc_name=name,
+                exists=name in found,
+                document_id=found[name].id if name in found else None,
+                status=found[name].status if name in found else None,
+            )
+            for name in names
+        ]
+    )
 
 
 @router.post("/documents", summary="上传文档（同步分块入库）")

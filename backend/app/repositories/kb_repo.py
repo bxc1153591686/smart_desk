@@ -26,6 +26,19 @@ class KbRepository:
             )
         ).first()
 
+    async def find_by_names(self, names: list[str]) -> dict[str, RagDocument]:
+        """按文件名查已存在文档（上传去重/提示用），一次 IN 查询。"""
+        if not names:
+            return {}
+        rows = (
+            await self.db.scalars(
+                select(RagDocument).where(
+                    RagDocument.is_deleted == 0, RagDocument.doc_name.in_(names)
+                )
+            )
+        ).all()
+        return {r.doc_name: r for r in rows}
+
     async def list_documents(
         self, *, offset: int, limit: int, status: str | None, keyword: str | None
     ) -> tuple[list[RagDocument], int]:

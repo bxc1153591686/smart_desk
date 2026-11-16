@@ -104,6 +104,19 @@ class EffectivenessIn(BaseModel):
     faq_candidate: bool = Field(default=False, description="是否建议沉淀为 FAQ 候选（阶段三生效）")
 
 
+class TicketImportDuplicate(BaseModel):
+    row: int = Field(description="数据行号（含表头，从 2 开始）")
+    title: str
+    ticket_no: str = Field(description="已存在的工单号")
+
+
+class TicketImportCheckResult(BaseModel):
+    """上传前预检：只解析与查重，不建单、不落库。"""
+
+    total: int
+    duplicates: list[TicketImportDuplicate] = Field(default_factory=list)
+
+
 class TicketImportError(BaseModel):
     row: int = Field(description="失败行号（含表头，从 2 开始）")
     reason: str = Field(description="失败原因")
@@ -117,6 +130,9 @@ class TicketImportResult(BaseModel):
     failed: int = Field(description="失败行数")
     errors: list[TicketImportError] = Field(default_factory=list)
     ticket_nos: list[str] = Field(default_factory=list, description="新建工单号")
+    skipped_ticket_nos: list[str] = Field(
+        default_factory=list, description="因重复而跳过的已有工单号"
+    )
 
 
 class BatchOut(BaseModel):

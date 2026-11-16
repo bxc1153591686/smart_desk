@@ -40,6 +40,7 @@ from app.models.ticket import BizTicket
 from app.repositories.dict_repo import DictRepository
 from app.repositories.ticket_repo import TicketRepository
 from app.services import ticket_rules
+from app.services.faq_search import search_faq
 from app.services.kb_service import KbService
 from app.services.ticket_service import STATUS_LABEL
 
@@ -386,6 +387,9 @@ async def _rag_search(args: dict[str, Any], _user: CurrentUser, db: AsyncSession
     top_k = min(int(args.get("top_k") or 5), 8)
     query = str(args["query"]).strip()
     out = await KbService(db).search(query, top_k, None)
+    faq_hits = await search_faq(query, db, top_k)
+    if faq_hits:
+        out.hits = sorted([*out.hits, *faq_hits], key=lambda h: h.score, reverse=True)[:top_k]
     # 与 /chat/ask 的 pipeline 用同一道闸：KbService.search 只返回 Top-K，
     # 低分片段也算 hits。此前工具直接把 0.3 分的片段标成 [1] 依据喂给模型，
     # 模型会拿它写分派推荐/FAQ 草稿，而同一问题走问答页会得到"资料不足"。

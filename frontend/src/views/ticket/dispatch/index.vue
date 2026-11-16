@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { systemApi } from '@/api/system'
-import { ticketApi, type Assignee, type BatchItem, type RecommendResult, type TicketDetail, type TicketImportResult, type TicketItem, type TicketStats } from '@/api/ticket'
+import { ticketApi, type Assignee, type BatchItem, type RecommendResult, type TicketDetail, type TicketImportCheck, type TicketImportResult, type TicketItem, type TicketStats } from '@/api/ticket'
 import type { DictItem } from '@/api/types'
 import { usePagination } from '@/composables/usePagination'
 import { formatTime } from '@/utils/format'
@@ -183,15 +183,18 @@ async function doSubmitReview(row: TicketItem): Promise<void> {
 const importVisible = ref(false)
 const importFile = ref<File | null>(null)
 const importResult = ref<TicketImportResult | null>(null)
+const importCheck = ref<TicketImportCheck | null>(null)
+const checking = ref(false)
 const importing = ref(false)
 
 function openImport(): void {
   importFile.value = null
   importResult.value = null
+  importCheck.value = null
   importVisible.value = true
 }
 
-function onPickChange(uploadFile: { raw: File }): void {
+async function onPickChange(uploadFile: { raw: File }): Promise<void> {
   const file = uploadFile.raw
   if (!/\.(csv|xlsx|xlsm)$/i.test(file.name)) {
     ElMessage.warning('仅支持 .csv / .xlsx 文件')
@@ -199,6 +202,18 @@ function onPickChange(uploadFile: { raw: File }): void {
     return
   }
   importFile.value = file
+  importResult.value = null
+  importCheck.value = null
+  // 选文件即预检：让"这张表是不是传过"在提交之前就有答案
+  checking.value = true
+  try {
+    importCheck.value = await ticketApi.checkImport(file)
+    if (importCheck.value.duplicates.length) {
+      ElMessage.warning(`检测到 ${importCheck.value.duplicates.length} 条重复，导入时会自动跳过`)
+    }
+  } finally {
+    checking.value = false
+  }
 }
 
 async function doImport(): Promise<void> {
@@ -210,7 +225,9 @@ async function doImport(): Promise<void> {
   try {
     importResult.value = await ticketApi.importTickets(importFile.value)
     const r = importResult.value
+    const skipped = r.skipped_ticket_nos?.length ?? 0
     if (r.failed === 0) ElMessage.success(`成功导入 ${r.created} 张工单`)
+    else if (skipped > 0) ElMessage.warning(`导入完成：成功 ${r.created}，跳过重复 ${skipped}，其他失败 ${r.failed - skipped}`)
     else ElMessage.warning(`导入完成：成功 ${r.created}，失败 ${r.failed}`)
     await Promise.all([load(), refreshAll()])
   } finally {
@@ -697,6 +714,31 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
         <span class="import-file">{{ importFile?.name ?? '未选择文件' }}</span>
         <el-button link type="primary" @click="downloadTemplate">下载模板</el-button>
       </div>
+
+      <template v-if="importCheck">
+        <el-alert
+          v-if="importCheck.duplicates.length"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="`已上传过 ${importCheck.duplicates.length} 条：导入时将自动跳过，不会重复建单`"
+          class="tip"
+        />
+        <el-alert
+          v-else
+          type="success"
+          :closable="false"
+          show-icon
+          :title="`预检通过：这 ${importCheck.total} 条均未上传过`"
+          class="tip"
+        />
+        <div v-if="importCheck.duplicates.length" class="import-errors">
+          <div v-for="d in importCheck.duplicates" :key="d.row" class="import-error">
+            第 {{ d.row }} 行「{{ d.title }}」→ 已存在 {{ d.ticket_no }}
+          </div>
+        </div>
+      </template>
+      <div v-else-if="checking" class="muted">正在检查是否已上传…</div>
 
       <template v-if="importResult">
         <el-divider content-position="left">导入结果</el-divider>

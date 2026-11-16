@@ -35,6 +35,7 @@ VALUES
     ('ticket:review',  'ticket', 'review',  '二线复核',       0),
     ('faq:propose',    'faq',    'propose', 'FAQ 候选提交',   0),
     ('faq:confirm',    'faq',    'confirm', 'FAQ 复核生效',   0),
+    ('faq:manage',     'faq',    'manage',  'FAQ 手工增删改（仅管理员）', 0),
     ('kb:chat',        'kb',     'chat',    '知识问答',       0),
     ('kb:manage',      'kb',     'manage',  '知识库管理',     0),
     ('eval:run',       'eval',   'run',     '问答评估运行',   0),

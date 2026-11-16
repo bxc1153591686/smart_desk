@@ -15,6 +15,13 @@ export interface KbDocument {
   create_at: string
 }
 
+export interface KbNameCheck {
+  doc_name: string
+  exists: boolean
+  document_id: number | null
+  status: string | null
+}
+
 export interface KbChunk {
   id: number
   chunk_index: number
@@ -70,6 +77,9 @@ export const kbApi = {
 
   documents: (params: { page?: number; page_size?: number; status?: string; keyword?: string }) =>
     request<PageResult<KbDocument>>({ url: '/kb/documents', params }),
+
+  checkNames: (names: string[]) =>
+    request<KbNameCheck[]>({ url: '/kb/documents/check-names', method: 'post', data: names }),
 
   /** 上传走 multipart：不能设 Content-Type，交给浏览器补 boundary */
   upload: (file: File, remark?: string) => {

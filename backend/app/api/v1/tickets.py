@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import Response
 
 from app.core.deps import CurrentUser, DbSession, require_permission
+from app.core.exceptions import BizException, ErrorCode
 from app.core.response import ApiResponse, PageResult
 from app.schemas.ticket import (
     AdoptIn,
@@ -23,6 +24,7 @@ from app.schemas.ticket import (
     ReplyIn,
     TicketCreateIn,
     TicketDetailOut,
+    TicketImportCheckResult,
     TicketImportResult,
     TicketOut,
     TicketStatsOut,
@@ -104,6 +106,19 @@ async def download_import_template(_: CanAssign) -> Response:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="ticket-import-template.csv"'},
     )
+
+
+@router.post("/import/check", summary="导入前查重（只查不写）")
+async def check_ticket_import(
+    file: Annotated[UploadFile, File(description="CSV 或 XLSX 文件")],
+    db: DbSession,
+    _: CanAssign,
+) -> ApiResponse["TicketImportCheckResult"]:
+    data = await file.read()
+    if len(data) > 5 * 1024 * 1024:
+        raise BizException(ErrorCode.PARAM_INVALID, "文件超过 5MB，请拆分后重试")
+    rows = parse_ticket_file(data, file.filename or "")
+    return ApiResponse.ok(await TicketService(db).check_import(rows))
 
 
 @router.post("/import", summary="批量导入工单（CSV/Excel，人工确认点）")

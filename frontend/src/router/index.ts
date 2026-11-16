@@ -41,7 +41,7 @@ const routes: RouteRecordRaw[] = [
         path: 'ticket/faq',
         name: 'ticket-faq',
         component: () => import('@/views/ticket/faq/index.vue'),
-        meta: { title: 'FAQ 候选与版本', icon: 'Notebook', group: '业务', permission: 'faq:confirm' },
+        meta: { title: '常见问题库与候选', icon: 'Notebook', group: '业务', permission: 'faq:confirm' },
       },
       {
         path: 'knowledge/chat',

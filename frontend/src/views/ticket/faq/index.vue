@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
   faqApi,
@@ -10,7 +10,11 @@ import {
   type FaqVersionDiff,
 } from '@/api/faq'
 import { usePagination } from '@/composables/usePagination'
+import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
+
+const userStore = useUserStore()
+const canManage = userStore.isAdmin
 
 const STATUS_LABEL: Record<string, string> = {
   pending: '待复核',
@@ -23,7 +27,7 @@ const STATUS_TAG: Record<string, 'warning' | 'success' | 'info'> = {
   rejected: 'info',
 }
 
-const tab = ref<'candidates' | 'versions'>('candidates')
+const tab = ref<'entries' | 'candidates' | 'versions'>('entries')
 
 // ---------------- 候选列表 ----------------
 const filters = reactive({ status: 'pending' as string | undefined, keyword: '' })
@@ -126,8 +130,77 @@ async function doReject(): Promise<void> {
   }
 }
 
-// ---------------- 版本库 ----------------
+// ---------------- 常见问题库（手工增删改 + 全文搜索） ----------------
 const entryKeyword = ref('')
+const entryDialogVisible = ref(false)
+const entryEditing = ref<string | null>(null)
+const entryForm = reactive({ title: '', content: '' })
+const entrySaving = ref(false)
+
+function openCreateEntry(): void {
+  entryEditing.value = null
+  entryForm.title = ''
+  entryForm.content = ''
+  entryDialogVisible.value = true
+}
+
+function openEditEntry(row: FaqEntry): void {
+  entryEditing.value = row.doc_key
+  entryForm.title = row.title
+  entryForm.content = row.content
+  entryDialogVisible.value = true
+}
+
+async function saveEntry(): Promise<void> {
+  if (!entryForm.title.trim() || !entryForm.content.trim()) {
+    ElMessage.warning('标题与内容不能为空')
+    return
+  }
+  entrySaving.value = true
+  try {
+    const saved = entryEditing.value
+      ? await faqApi.updateEntry(entryEditing.value, {
+          title: entryForm.title.trim(), content: entryForm.content.trim(),
+        })
+      : await faqApi.createEntry({
+          title: entryForm.title.trim(), content: entryForm.content.trim(),
+        })
+    ElMessage.success(
+      entryEditing.value ? `已更新为 v${saved.latest_version}，旧版本保留` : 'FAQ 已生效，问答可检索',
+    )
+    entryDialogVisible.value = false
+    await loadEntries()
+    if (selected.value?.doc_key === saved.doc_key) await selectEntry(saved)
+  } finally {
+    entrySaving.value = false
+  }
+}
+
+async function removeEntry(row: FaqEntry): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `下架「${row.title}」？全部 ${row.latest_version} 个版本不再被问答检索，历史版本仍可审计。`,
+      '确认下架',
+      { type: 'warning', confirmButtonText: '下架', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  await faqApi.deleteEntry(row.doc_key)
+  ElMessage.success('已下架')
+  if (selected.value?.doc_key === row.doc_key) {
+    selected.value = null
+    versions.value = []
+  }
+  await loadEntries()
+}
+
+async function loadEntryPage(): Promise<void> {
+  await loadEntries()
+}
+
+// ---------------- 版本库 ----------------
+
 const entries = ref<FaqEntry[]>([])
 const entriesLoading = ref(false)
 const entryPage = ref(1)
@@ -209,7 +282,7 @@ function diffClass(line: string): string {
 }
 
 function switchTab(name: string | number): void {
-  if (name === 'versions' && !entries.value.length) {
+  if ((name === 'versions' || name === 'entries') && !entries.value.length) {
     void loadEntries()
   }
 }
@@ -220,13 +293,121 @@ function searchEntries(): void {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), refreshPending()])
+  await Promise.all([load(), refreshPending(), loadEntries()])
 })
 </script>
 
 <template>
   <div class="sd-page">
     <el-tabs v-model="tab" class="sd-tabs" @tab-change="switchTab">
+      <!-- ============ 常见问题库 ============ -->
+      <el-tab-pane label="常见问题库" name="entries">
+        <div class="version-layout">
+          <el-card shadow="never" class="sd-card entry-card">
+            <div class="entry-head">
+              <el-input
+                v-model="entryKeyword"
+                placeholder="搜索标题或正文"
+                clearable
+                size="small"
+                @keyup.enter="searchEntries"
+              />
+              <el-button size="small" @click="searchEntries">搜索</el-button>
+              <el-button v-if="canManage" type="primary" size="small" @click="openCreateEntry">
+                新增
+              </el-button>
+            </div>
+            <div v-loading="entriesLoading" class="entry-list">
+              <div
+                v-for="e in entries"
+                :key="e.doc_key"
+                class="entry-item"
+                :class="{ active: selected?.doc_key === e.doc_key }"
+                @click="selectEntry(e)"
+              >
+                <div class="entry-title">{{ e.title }}</div>
+                <div class="entry-meta">
+                  <el-tag size="small" effect="plain">v{{ e.latest_version }}</el-tag>
+                  <el-tag size="small" :type="e.source === 'manual' ? 'success' : 'info'" effect="plain">
+                    {{ e.source === 'manual' ? '手工维护' : '工单沉淀' }}
+                  </el-tag>
+                  <span v-if="canManage" class="row-actions">
+                    <el-button link size="small" @click.stop="openEditEntry(e)">编辑</el-button>
+                    <el-button link size="small" type="danger" @click.stop="removeEntry(e)">下架</el-button>
+                  </span>
+                </div>
+              </div>
+              <el-empty
+                v-if="!entriesLoading && !entries.length"
+                :description="entryKeyword ? '没有匹配的 FAQ' : '暂无 FAQ，点「新增」维护第一条'"
+                :image-size="70"
+              />
+            </div>
+            <div class="sd-pager">
+              <el-pagination
+                v-model:current-page="entryPage"
+                :total="entryTotal"
+                :page-size="10"
+                layout="prev, pager, next"
+                small
+                @current-change="loadEntryPage"
+              />
+            </div>
+          </el-card>
+
+          <el-card shadow="never" class="sd-card version-card">
+            <template v-if="selected">
+              <div class="version-head">
+                <div>
+                  <div class="version-title">{{ selected.title }}</div>
+                  <div class="muted">{{ selected.doc_key }} · 现行 v{{ selected.latest_version }}</div>
+                </div>
+                <div class="version-actions">
+                  <el-select v-model="baseNo" placeholder="基准版本" size="small" style="width: 110px">
+                    <el-option
+                      v-for="v in versions"
+                      :key="`b-${v.version_no}`"
+                      :label="`v${v.version_no}`"
+                      :value="v.version_no"
+                    />
+                  </el-select>
+                  <span class="muted">→</span>
+                  <el-select v-model="targetNo" placeholder="对比版本" size="small" style="width: 110px">
+                    <el-option
+                      v-for="v in versions"
+                      :key="`t-${v.version_no}`"
+                      :label="`v${v.version_no}`"
+                      :value="v.version_no"
+                    />
+                  </el-select>
+                  <el-button type="primary" size="small" @click="openCompare">版本对比</el-button>
+                </div>
+              </div>
+              <el-timeline v-loading="versionsLoading" class="timeline">
+                <el-timeline-item
+                  v-for="v in versions"
+                  :key="v.id"
+                  :timestamp="formatTime(v.effective_at)"
+                  placement="top"
+                  :type="v.version_no === selected.latest_version ? 'primary' : ''"
+                >
+                  <div class="ver-row">
+                    <el-tag size="small">v{{ v.version_no }}</el-tag>
+                    <span class="ver-title">{{ v.title }}</span>
+                    <el-tag v-if="v.version_no === selected.latest_version" size="small" type="success" effect="plain">
+                      现行
+                    </el-tag>
+                    <span class="muted">生效人 {{ v.created_by_name ?? '—' }}</span>
+                  </div>
+                  <div class="ver-body">{{ v.content }}</div>
+                </el-timeline-item>
+              </el-timeline>
+            </template>
+            <el-empty v-else description="从左侧选择一条 FAQ 查看版本历史" />
+          </el-card>
+        </div>
+      </el-tab-pane>
+
       <!-- ============ 候选复核 ============ -->
       <el-tab-pane name="candidates">
         <template #label>
@@ -309,102 +490,44 @@ onMounted(async () => {
         </el-card>
       </el-tab-pane>
 
-      <!-- ============ 版本库 ============ -->
-      <el-tab-pane label="版本库与对比" name="versions">
-        <div class="version-layout">
-          <el-card shadow="never" class="sd-card entry-card">
-            <div class="entry-head">
-              <el-input
-                v-model="entryKeyword"
-                placeholder="搜索 FAQ 标题"
-                clearable
-                size="small"
-                @keyup.enter="searchEntries"
-              />
-              <el-button size="small" @click="searchEntries">查询</el-button>
-            </div>
-            <div v-loading="entriesLoading" class="entry-list">
-              <div
-                v-for="e in entries"
-                :key="e.doc_key"
-                class="entry-item"
-                :class="{ active: selected?.doc_key === e.doc_key }"
-                @click="selectEntry(e)"
-              >
-                <div class="entry-title">{{ e.title }}</div>
-                <div class="entry-meta">
-                  <el-tag size="small" effect="plain">v{{ e.latest_version }}</el-tag>
-                  <span class="muted">{{ e.doc_key }}</span>
-                </div>
-              </div>
-              <el-empty v-if="!entriesLoading && !entries.length" description="暂无已生效 FAQ" :image-size="70" />
-            </div>
-            <div class="sd-pager">
-              <el-pagination
-                v-model:current-page="entryPage"
-                :total="entryTotal"
-                :page-size="10"
-                layout="prev, pager, next"
-                small
-                @current-change="loadEntries"
-              />
-            </div>
-          </el-card>
-
-          <el-card shadow="never" class="sd-card version-card">
-            <template v-if="selected">
-              <div class="version-head">
-                <div>
-                  <div class="version-title">{{ selected.title }}</div>
-                  <div class="muted">{{ selected.doc_key }} · 现行 v{{ selected.latest_version }}</div>
-                </div>
-                <div class="version-actions">
-                  <el-select v-model="baseNo" placeholder="基准版本" size="small" style="width: 110px">
-                    <el-option
-                      v-for="v in versions"
-                      :key="`b-${v.version_no}`"
-                      :label="`v${v.version_no}`"
-                      :value="v.version_no"
-                    />
-                  </el-select>
-                  <span class="muted">→</span>
-                  <el-select v-model="targetNo" placeholder="对比版本" size="small" style="width: 110px">
-                    <el-option
-                      v-for="v in versions"
-                      :key="`t-${v.version_no}`"
-                      :label="`v${v.version_no}`"
-                      :value="v.version_no"
-                    />
-                  </el-select>
-                  <el-button type="primary" size="small" @click="openCompare">版本对比</el-button>
-                </div>
-              </div>
-
-              <el-timeline v-loading="versionsLoading" class="timeline">
-                <el-timeline-item
-                  v-for="v in versions"
-                  :key="v.id"
-                  :timestamp="formatTime(v.effective_at)"
-                  placement="top"
-                  :type="v.version_no === selected.latest_version ? 'primary' : ''"
-                >
-                  <div class="ver-row">
-                    <el-tag size="small">v{{ v.version_no }}</el-tag>
-                    <span class="ver-title">{{ v.title }}</span>
-                    <el-tag v-if="v.version_no === selected.latest_version" size="small" type="success" effect="plain">
-                      现行
-                    </el-tag>
-                    <span class="muted">生效人 {{ v.created_by_name ?? '—' }}</span>
-                  </div>
-                  <div class="ver-body">{{ v.content }}</div>
-                </el-timeline-item>
-              </el-timeline>
-            </template>
-            <el-empty v-else description="从左侧选择一条 FAQ 查看版本历史" />
-          </el-card>
-        </div>
-      </el-tab-pane>
     </el-tabs>
+
+    <!-- 手工新增 / 编辑 FAQ -->
+    <el-dialog
+      v-model="entryDialogVisible"
+      :title="entryEditing ? '编辑 FAQ（生成新版本）' : '新增 FAQ'"
+      width="640px"
+      destroy-on-close
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="手工录入直接生效并被知识问答检索，不需要候选复核；编辑会生成新版本，旧版本保留可对比。"
+        class="tip"
+      />
+      <el-form label-width="70px">
+        <el-form-item label="标题" required>
+          <el-input v-model="entryForm.title" maxlength="200" show-word-limit placeholder="如：VPN 连接后无法访问内网系统" />
+        </el-form-item>
+        <el-form-item label="答案" required>
+          <el-input
+            v-model="entryForm.content"
+            type="textarea"
+            :rows="10"
+            maxlength="4000"
+            show-word-limit
+            placeholder="写清适用条件、操作步骤与注意事项，便于问答直接引用"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="entryDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="entrySaving" @click="saveEntry">
+          {{ entryEditing ? '保存为新版本' : '创建并生效' }}
+        </el-button>
+      </template>
+    </el-dialog>
 
     <!-- 复核生效 -->
     <el-dialog v-model="confirmVisible" title="FAQ 候选复核生效" width="640px" destroy-on-close>
@@ -569,6 +692,12 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.row-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
 }
 
 .version-head {

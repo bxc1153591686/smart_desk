@@ -49,7 +49,7 @@ def test_xlsx_first_sheet_and_skip_blank_rows():
 
 
 def test_missing_title_column_rejected():
-    data = "描述,专业组\nxxx,desk\n".encode("utf-8")
+    data = "描述,专业组\nxxx,desk\n".encode()
     with pytest.raises(BizException):
         parse_ticket_file(data, "t.csv")
 

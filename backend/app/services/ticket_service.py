@@ -47,7 +47,7 @@ from app.services.ticket_rules import GROUP_LABEL, Recommendation
 from app.utils.desensitize import mask_name
 
 if TYPE_CHECKING:
-    from app.schemas.ticket import TicketImportResult
+    from app.schemas.ticket import TicketImportCheckResult, TicketImportResult
 
 STATUS_LABEL = {
     "pending": "待分派",
@@ -219,6 +219,28 @@ class TicketService:
         groups = await self._group_map()
         return self._to_out(ticket, groups, {})
 
+    async def check_import(self, rows: list[dict[str, str]]) -> "TicketImportCheckResult":
+        """上传前预检：返回库里已存在的（标题+描述）对应工单号，不写任何数据。"""
+        from app.schemas.ticket import TicketImportCheckResult, TicketImportDuplicate
+
+        keys = [
+            (
+                (row.get("title") or "").strip().lower(),
+                (row.get("description") or "").strip().lower(),
+            )
+            for row in rows
+        ]
+        existing = await self.repo.find_duplicates(keys)
+        dups: list[TicketImportDuplicate] = []
+        for idx, (row, key) in enumerate(zip(rows, keys, strict=False), start=2):
+            if key in existing:
+                dups.append(
+                    TicketImportDuplicate(
+                        row=idx, title=(row.get("title") or "").strip(), ticket_no=existing[key]
+                    )
+                )
+        return TicketImportCheckResult(total=len(rows), duplicates=dups)
+
     async def import_tickets(
         self, rows: list[dict[str, str]], user: CurrentUser, ip: str | None
     ) -> "TicketImportResult":
@@ -235,12 +257,33 @@ class TicketService:
                 ErrorCode.PARAM_INVALID, f"单次最多导入 {max_rows} 条，当前 {len(rows)} 条"
             )
 
+        # 上传去重：库里已有的（标题+描述）不再建单，文件内重复行也只留第一张。
+        # 逐行 create 提交在前，这里必须先整体查一次，不能放到循环里查。
+        keys = [
+            (
+                (row.get("title") or "").strip().lower(),
+                (row.get("description") or "").strip().lower(),
+            )
+            for row in rows
+        ]
+        existing = await self.repo.find_duplicates(keys)
         errors: list[TicketImportError] = []
         ticket_nos: list[str] = []
+        skipped: list[str] = []
         for idx, row in enumerate(rows, start=2):  # 2 = 跳过表头后的第一行
             title = (row.get("title") or "").strip()
             if not title:
                 errors.append(TicketImportError(row=idx, reason="标题为空"))
+                continue
+            key = keys[idx - 2]
+            if key in existing:
+                skipped.append(ticket_no := existing[key])
+                errors.append(
+                    TicketImportError(
+                        row=idx,
+                        reason=f"重复上传：已有工单 {ticket_no}（标题+描述相同），已跳过，不会新建",
+                    )
+                )
                 continue
             try:
                 data = TicketCreateIn(
@@ -251,6 +294,7 @@ class TicketService:
                 )
                 out = await self.create(data, user, ip)
                 ticket_nos.append(out.ticket_no)
+                existing[key] = out.ticket_no  # 同一文件内后续重复行也能拦住
             except BizException as exc:
                 errors.append(TicketImportError(row=idx, reason=exc.msg))
             except Exception as exc:  # 单行意外错误也不能中断整批
@@ -262,6 +306,7 @@ class TicketService:
             failed=len(errors),
             errors=errors,
             ticket_nos=ticket_nos,
+            skipped_ticket_nos=skipped,
         )
 
     async def update(

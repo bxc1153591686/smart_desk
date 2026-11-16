@@ -17,7 +17,9 @@ from app.schemas.faq import (
     FaqCandidateCreateIn,
     FaqCandidateOut,
     FaqConfirmIn,
+    FaqEntryCreateIn,
     FaqEntryOut,
+    FaqEntryUpdateIn,
     FaqRejectIn,
     FaqVersionDiffOut,
     FaqVersionOut,
@@ -30,6 +32,7 @@ router = APIRouter(prefix="/faq", tags=["FAQ"])
 
 CanPropose = Annotated[CurrentUser, Depends(require_permission("faq:propose"))]
 CanConfirm = Annotated[CurrentUser, Depends(require_permission("faq:confirm"))]
+CanManage = Annotated[CurrentUser, Depends(require_permission("faq:manage"))]
 
 
 @router.get("/candidates", summary="FAQ 候选分页列表")
@@ -94,6 +97,35 @@ async def list_entries(
     )
     return ApiResponse.ok(
         PageResult(items=items, total=total, page=page.page, page_size=page.page_size)
+    )
+
+
+@router.post("/entries", summary="管理员手工新增 FAQ（直接生效，不走复核）")
+async def create_entry(
+    data: FaqEntryCreateIn, db: DbSession, user: CanManage, request: Request
+) -> ApiResponse[FaqEntryOut]:
+    return ApiResponse.ok(await FaqService(db).create_entry(data, user, client_ip(request)))
+
+
+@router.put("/entries/{doc_key}", summary="管理员编辑 FAQ（生成新版本）")
+async def update_entry(
+    doc_key: str,
+    data: FaqEntryUpdateIn,
+    db: DbSession,
+    user: CanManage,
+    request: Request,
+) -> ApiResponse[FaqEntryOut]:
+    return ApiResponse.ok(
+        await FaqService(db).update_entry(doc_key, data, user, client_ip(request))
+    )
+
+
+@router.delete("/entries/{doc_key}", summary="管理员下架 FAQ（软删全部版本）")
+async def offline_entry(
+    doc_key: str, db: DbSession, user: CanManage, request: Request
+) -> ApiResponse[int]:
+    return ApiResponse.ok(
+        await FaqService(db).offline_entry(doc_key, user, client_ip(request))
     )
 
 

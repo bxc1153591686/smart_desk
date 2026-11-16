@@ -6,6 +6,7 @@ import {
   kbApi,
   type KbChunk,
   type KbDocument,
+  type KbNameCheck,
   type KbSearchHit,
   type KbSearchResult,
   type KbStats,
@@ -46,14 +47,26 @@ const uploadVisible = ref(false)
 const uploading = ref(false)
 const uploadFile = ref<File | null>(null)
 const uploadRemark = ref('')
+const duplicateDoc = ref<KbNameCheck | null>(null)
 
-function pickFile(file: { raw?: File }): void {
+async function pickFile(file: { raw?: File }): Promise<void> {
   uploadFile.value = file.raw ?? null
+  duplicateDoc.value = null
+  if (!uploadFile.value) return
+  const checks = await kbApi.checkNames([uploadFile.value.name])
+  duplicateDoc.value = checks[0]?.exists ? checks[0] : null
+  if (duplicateDoc.value) {
+    ElMessage.warning(`「${uploadFile.value.name}」已上传过（#${duplicateDoc.value.document_id}），请先删除旧文档或改名`)
+  }
 }
 
 async function doUpload(): Promise<void> {
   if (!uploadFile.value) {
     ElMessage.warning('请先选择文件')
+    return
+  }
+  if (duplicateDoc.value) {
+    ElMessage.error(`「${uploadFile.value.name}」已上传过，不能重复入库；请删除旧文档或改名后重试`)
     return
   }
   uploading.value = true
@@ -329,6 +342,14 @@ const hitTag = computed(() => (h: KbSearchHit) => {
         class="tip"
       />
       <el-form label-width="70px">
+        <el-alert
+          v-if="duplicateDoc"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="`文件已上传过：#${duplicateDoc.document_id}（${duplicateDoc.status}）。删除旧文档或改文件名后再上传。`"
+          class="tip"
+        />
         <el-form-item label="文件">
           <el-upload
             :auto-upload="false"

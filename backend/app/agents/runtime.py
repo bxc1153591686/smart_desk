@@ -642,6 +642,11 @@ class AgentRuntime:
             f"{prefix}tool:rag_search", "tool", detail=f"top_k={settings.rag_top_k}"
         ) as sp:
             search = await KbService(self.db).search(question, settings.rag_top_k, None)
+            from app.services.faq_search import merge_faq_hits, search_faq  # noqa: PLC0415
+
+            faq_hits = await search_faq(question, self.db, settings.rag_top_k)
+            if faq_hits:
+                search.hits = merge_faq_hits(search.hits, faq_hits, settings.rag_top_k)
             sp.detail = (
                 f"{len(search.hits)} 条命中，最高 {search.hits[0].score:.2f}"
                 if search.hits

@@ -40,6 +40,7 @@ from app.schemas.chat import (
     ChatSessionOut,
 )
 from app.services import op_log_service
+from app.services.faq_search import merge_faq_hits, search_faq
 from app.services.kb_service import KbService
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,11 @@ class ChatService:
         search = await KbService(self.db).search(
             question, top_k, None, mode=data.retrieval_mode, extra_queries=extra
         )
+        # 生效 FAQ 与知识库片段同池竞争：FAQ 是高精度短答案，不该被长文档淹没，
+        # 也不该绕开同一道余弦阈值（search_faq 内部已按 RAG_MIN_SCORE 截断）。
+        faq_hits = await search_faq(question, self.db, top_k)
+        if faq_hits:
+            search.hits = merge_faq_hits(search.hits, faq_hits, top_k)
         rag = await pipeline.answer(question, search.hits, history=history, model=data.model)
 
         a_msg = AiChatMessage(

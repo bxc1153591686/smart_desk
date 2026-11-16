@@ -97,6 +97,29 @@ class TicketRepository:
         self.db.add(ticket)
         return ticket
 
+    async def find_duplicates(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """按（标题, 描述）查已有工单号；批量一次查询，避免导入时逐行回表。
+
+        用数据库小写归一，容忍大小写与首尾空白差异；描述为空也算 key 的一部分，
+        避免把"打印卡纸"和"打印卡纸+换墨盒"误判为同一单。
+        """
+        if not keys:
+            return {}
+        titles = {k[0].strip() for k in keys}
+        rows = (
+            await self.db.execute(
+                select(BizTicket.title, BizTicket.description, BizTicket.ticket_no).where(
+                    BizTicket.is_deleted == 0,
+                    func.lower(BizTicket.title).in_({t.lower() for t in titles}),
+                )
+            )
+        ).all()
+        existing: dict[tuple[str, str], str] = {}
+        for title, desc, ticket_no in rows:
+            key = ((title or "").strip().lower(), (desc or "").strip().lower())
+            existing.setdefault(key, ticket_no)
+        return {k: existing[k] for k in keys if k in existing}
+
     # ---------- 事件 ----------
     def add_event(self, event: BizTicketEvent) -> BizTicketEvent:
         self.db.add(event)

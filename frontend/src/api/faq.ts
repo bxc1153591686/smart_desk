@@ -33,6 +33,8 @@ export interface FaqEntry {
   doc_key: string
   latest_version: number
   title: string
+  content: string
+  source: 'manual' | 'ticket'
   effective_at: string | null
   create_at: string
 }
@@ -61,6 +63,15 @@ export const faqApi = {
 
   entries: (params: { page?: number; page_size?: number; keyword?: string }) =>
     request<PageResult<FaqEntry>>({ url: '/faq/entries', params }),
+
+  createEntry: (data: { title: string; content: string }) =>
+    request<FaqEntry>({ url: '/faq/entries', method: 'post', data }),
+
+  updateEntry: (docKey: string, data: { title: string; content: string }) =>
+    request<FaqEntry>({ url: `/faq/entries/${encodeURIComponent(docKey)}`, method: 'put', data }),
+
+  deleteEntry: (docKey: string) =>
+    request<number>({ url: `/faq/entries/${encodeURIComponent(docKey)}`, method: 'delete' }),
 
   versions: (docKey: string) =>
     request<FaqVersion[]>({ url: '/faq/versions', params: { doc_key: docKey } }),

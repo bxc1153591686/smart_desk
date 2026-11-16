@@ -24,7 +24,9 @@ from app.schemas.faq import (
     FaqCandidateCreateIn,
     FaqCandidateOut,
     FaqConfirmIn,
+    FaqEntryCreateIn,
     FaqEntryOut,
+    FaqEntryUpdateIn,
     FaqRejectIn,
     FaqVersionDiffOut,
     FaqVersionOut,
@@ -32,6 +34,26 @@ from app.schemas.faq import (
 from app.services import op_log_service
 from app.utils.desensitize import mask_name
 from app.utils.diff import unified_diff_lines
+
+
+def _titles_related(a: str, b: str) -> bool:
+    """两条 FAQ 标题是否像同一主题：字符集合重合 ≥ 35%。
+
+    不引第三方分词库（演示环境无外网依赖），用汉字/连续英文词元 approximation。
+    阈值刻意宽松：同一问题的不同表述仍能归入；完全无关的主题（共享盘 vs Outlook）拦下。
+    """
+    import re  # noqa: PLC0415
+
+    def tokens(text: str) -> set[str]:
+        parts = re.findall(r"[a-zA-Z]{2,}|\d+|[\u4e00-\u9fff]", text.lower())
+        # 单字噪声太大：至少两字才作为有效词元，但中文按相邻双字切
+        han = "".join(p for p in parts if len(p) == 1)
+        return set(parts) | {han[i : i + 2] for i in range(len(han) - 1)}
+
+    ta, tb = tokens(a), tokens(b)
+    if not ta or not tb:
+        return False
+    return len(ta & tb) / min(len(ta), len(tb)) >= 0.35
 
 
 class FaqService:
@@ -97,6 +119,9 @@ class FaqService:
                 doc_key=v.doc_key,
                 latest_version=v.version_no,
                 title=v.title,
+                content=v.content,
+                # candidate_id 为空 = 管理员手工录入；否则由工单候选复核而来
+                source="manual" if v.candidate_id is None else "ticket",
                 effective_at=v.effective_at,
                 create_at=v.create_at,
             )
@@ -120,6 +145,104 @@ class FaqService:
         )
         return FaqVersionDiffOut(
             doc_key=doc_key, base_version=base_no, target_version=target_no, diff=diff
+        )
+
+    # ------------------------------------------------------------------ 管理员手工维护
+    async def create_entry(
+        self, data: FaqEntryCreateIn, user: CurrentUser, ip: str | None
+    ) -> FaqEntryOut:
+        """管理员手工新建 FAQ：直接生效 v1，不走候选复核（人工写的不需他人背书）。"""
+        title = data.title.strip()
+        duplicate = await self.repo.find_by_title(title)
+        if duplicate:
+            raise BizException(
+                ErrorCode.PARAM_INVALID,
+                f"已存在同名 FAQ「{duplicate.title}」（{duplicate.doc_key}），请直接编辑该条目",
+            )
+        doc_key = f"FAQ-{uuid.uuid4().hex[:12]}"
+        version = BizFaqVersion(
+            doc_key=doc_key,
+            version_no=1,
+            candidate_id=None,  # 空 = 手工录入，区别于工单沉淀
+            title=title,
+            content=data.content,
+            effective_at=datetime.now(),
+            created_by=user.id,
+        )
+        self.repo.add_version(version)
+        await self._record(user, "create", f"faq:{doc_key}#v1", {"title": title[:100]}, ip)
+        await self.db.commit()
+        await self.db.refresh(version)
+        return self._entry_out(version)
+
+    async def update_entry(
+        self, doc_key: str, data: FaqEntryUpdateIn, user: CurrentUser, ip: str | None
+    ) -> FaqEntryOut:
+        """管理员编辑 FAQ：生成新版本，旧版本冻结保留（版本机制不因人工入口而失效）。"""
+        current = await self.repo.get_latest(doc_key)
+        if current is None:
+            raise BizException(ErrorCode.FAQ_NOT_FOUND, "FAQ 条目不存在", 404)
+        title = data.title.strip()
+        if title != current.title:
+            dup = await self.repo.find_by_title(title)
+            if dup and dup.doc_key != doc_key:
+                raise BizException(
+                    ErrorCode.PARAM_INVALID,
+                    f"已存在同名 FAQ「{dup.title}」（{dup.doc_key}），不能改成重名标题",
+                )
+        version = BizFaqVersion(
+            doc_key=doc_key,
+            version_no=current.version_no + 1,
+            candidate_id=None,
+            title=title,
+            content=data.content,
+            effective_at=datetime.now(),
+            created_by=user.id,
+        )
+        self.repo.add_version(version)
+        await self._record(
+            user,
+            "update",
+            f"faq:{doc_key}#v{version.version_no}",
+            {"title": title[:100], "base_version": current.version_no},
+            ip,
+        )
+        await self.db.commit()
+        await self.db.refresh(version)
+        return self._entry_out(version)
+
+    async def offline_entry(self, doc_key: str, user: CurrentUser, ip: str | None) -> int:
+        """下架：全部版本软删，问答不再召回，但历史版本仍可按 doc_key 审计。"""
+        current = await self.repo.get_latest(doc_key)
+        if current is None:
+            raise BizException(ErrorCode.FAQ_NOT_FOUND, "FAQ 条目不存在", 404)
+        count = await self.repo.offline(doc_key)
+        await self._record(user, "offline", f"faq:{doc_key}", {"versions": count}, ip)
+        await self.db.commit()
+        return count
+
+    async def _record(
+        self,
+        user: CurrentUser,
+        action: str,
+        target: str,
+        detail: dict,
+        ip: str | None,
+    ) -> None:
+        await op_log_service.record(
+            self.db, user, module="faq", action=action, target=target, detail=detail, ip=ip
+        )
+
+    @staticmethod
+    def _entry_out(v: BizFaqVersion) -> FaqEntryOut:
+        return FaqEntryOut(
+            doc_key=v.doc_key,
+            latest_version=v.version_no,
+            title=v.title,
+            content=v.content,
+            source="manual" if v.candidate_id is None else "ticket",
+            effective_at=v.effective_at,
+            create_at=v.create_at,
         )
 
     # ------------------------------------------------------------------ 起草
@@ -164,6 +287,16 @@ class FaqService:
             if version_no == 0:
                 raise BizException(
                     ErrorCode.PARAM_INVALID, f"FAQ 条目 {doc_key} 不存在，请留空以新建条目"
+                )
+            # 防止"归入既有条目"选错对象：历史上把 Outlook 附件超限归进了共享盘映射，
+            # 不同主题共用一个 doc_key，版本历史变成相互覆盖的乱账。用标题关键字重合度
+            # 做一道软闸：完全不相关就拒绝，确实要修订请直接编辑那条 FAQ。
+            current = await self.repo.get_latest(doc_key)
+            if current and not _titles_related(current.title, data.title):
+                raise BizException(
+                    ErrorCode.PARAM_INVALID,
+                    f"标题与既有条目「{current.title}」主题不一致，不能归入；"
+                    "请留空新建条目，或用管理端编辑原条目",
                 )
             version_no += 1
         else:

@@ -89,12 +89,18 @@ export interface TicketImportError {
   reason: string
 }
 
+export interface TicketImportCheck {
+  total: number
+  duplicates: { row: number; title: string; ticket_no: string }[]
+}
+
 export interface TicketImportResult {
   total: number
   created: number
   failed: number
   errors: TicketImportError[]
   ticket_nos: string[]
+  skipped_ticket_nos?: string[]
 }
 
 export interface Assignee {
@@ -142,6 +148,12 @@ export const ticketApi = {
 
   effectiveness: (id: number, data: { effective: boolean; reason?: string; note?: string; faq_candidate?: boolean }) =>
     request<TicketItem>({ url: `/tickets/${id}/effectiveness`, method: 'post', data }),
+
+  checkImport: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<TicketImportCheck>({ url: '/tickets/import/check', method: 'post', data: form })
+  },
 
   importTickets: (file: File) => {
     const form = new FormData()

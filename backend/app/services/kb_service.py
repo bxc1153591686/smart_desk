@@ -141,6 +141,15 @@ class KbService:
                 ErrorCode.PARAM_INVALID, f"文件超过 {settings.kb_max_file_mb}MB 上限"
             )
         ext = Path(filename).suffix.lower()
+        # 重复上传保护：同名文档已存在就拒绝，不产生第二份知识库文档与重复向量。
+        # 放在解析与落盘之前，失败时磁盘和数据库都不留痕。
+        dup = (await self.repo.find_by_names([filename])).get(filename)
+        if dup:
+            raise BizException(
+                ErrorCode.PARAM_INVALID,
+                f"知识库已存在同名文档「{filename}」（#{dup.id}，状态 {dup.status}）。"
+                "如要更新内容，请先删除旧文档或改名后重新上传，避免重复入库。",
+            )
         # 先解析再落盘：格式不支持/扫描件无文本这类错误，不该在磁盘上留下孤儿文件
         pages = loader.load_bytes(filename, raw)
 
