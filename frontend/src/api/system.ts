@@ -1,5 +1,13 @@
 import { request } from './request'
-import type { DictItem, OpLogItem, PageResult, PermissionItem, RoleItem, RolePermission } from './types'
+import type {
+  DictItem,
+  OpLogItem,
+  OpLogModule,
+  PageResult,
+  PermissionItem,
+  RoleItem,
+  RolePermission,
+} from './types'
 
 export const systemApi = {
   listRoles: () => request<RoleItem[]>({ url: '/system/roles' }),
@@ -29,4 +37,6 @@ export const systemApi = {
 
   listLogs: (params: { page?: number; page_size?: number; module?: string; username?: string }) =>
     request<PageResult<OpLogItem>>({ url: '/system/logs', params }),
+
+  listLogModules: () => request<OpLogModule[]>({ url: '/system/logs/modules' }),
 }

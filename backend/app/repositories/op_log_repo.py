@@ -40,3 +40,14 @@ class OpLogRepository:
             )
         ).scalars()
         return list(rows), total
+
+    async def count_by_module(self) -> list[tuple[str, int]]:
+        """各模块的日志条数，多的排前面：一个模块只要出现过就进下拉。"""
+        rows = (
+            await self.db.execute(
+                select(SysOpLog.module, func.count())
+                .group_by(SysOpLog.module)
+                .order_by(func.count().desc(), SysOpLog.module)
+            )
+        ).all()
+        return [(str(module), int(total)) for module, total in rows]

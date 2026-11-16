@@ -14,6 +14,7 @@ from app.schemas.system import (
     DictIn,
     DictOut,
     DictUpdateIn,
+    OpLogModuleOut,
     OpLogOut,
     PermissionOut,
     RoleOut,
@@ -114,3 +115,8 @@ async def list_logs(
     return ApiResponse.ok(
         PageResult(items=items, total=total, page=page.page, page_size=page.page_size)
     )
+
+
+@router.get("/logs/modules", summary="日志模块下拉（含每个模块的条数）")
+async def list_log_modules(db: DbSession, _: RequireLogView) -> ApiResponse[list[OpLogModuleOut]]:
+    return ApiResponse.ok(await SystemService(db).list_log_modules())

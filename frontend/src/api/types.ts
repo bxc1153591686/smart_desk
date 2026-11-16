@@ -89,3 +89,9 @@ export interface OpLogItem {
   ip: string | null
   create_at: string
 }
+
+/** 日志模块下拉项：module 为库里实际出现的值，total 为该模块条数 */
+export interface OpLogModule {
+  module: string
+  total: number
+}

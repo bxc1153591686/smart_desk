@@ -17,6 +17,7 @@ from app.schemas.system import (
     DictIn,
     DictOut,
     DictUpdateIn,
+    OpLogModuleOut,
     OpLogOut,
     PermissionOut,
     RoleOut,
@@ -203,3 +204,7 @@ class SystemService:
             offset=offset, limit=limit, module=module, username=username
         )
         return [OpLogOut.model_validate(r) for r in rows], total
+
+    async def list_log_modules(self) -> list[OpLogModuleOut]:
+        rows = await self.logs.count_by_module()
+        return [OpLogModuleOut(module=module, total=total) for module, total in rows]

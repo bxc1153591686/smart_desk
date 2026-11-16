@@ -67,3 +67,14 @@ class OpLogOut(BaseModel):
     create_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class OpLogModuleOut(BaseModel):
+    """日志页模块下拉的数据源：从库里实际出现过的 module 聚合。
+
+    不写死枚举：写日志的地方散在各 Service，靠前端手抄一份模块清单必然漏
+    （此前前端只列了 auth 与 system:*，知识库/工单/评估的日志根本筛不出来）。
+    """
+
+    module: str
+    total: int = Field(description="该模块日志条数")

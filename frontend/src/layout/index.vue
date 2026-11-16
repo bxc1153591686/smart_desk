@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 
@@ -20,6 +20,7 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const collapsed = ref(false)
+const menuScroll = ref<HTMLElement | null>(null)
 
 /**
  * 菜单直接从路由表推导：分组取 meta.group，权限取 meta.permission。
@@ -55,6 +56,22 @@ const menuGroups = computed<MenuGroup[]>(() => {
 
 const activePath = computed(() => route.path)
 
+/**
+ * 菜单可滚动后，要保证当前页对应的项在视口里：从别处深链进"操作日志"时，
+ * 该项在菜单底部，不滚过去用户看到的是一屏"没选中任何项"。
+ */
+watch(
+  activePath,
+  async () => {
+    const menu = menuScroll.value
+    if (!menu) return
+    await nextTick()
+    const active = menu.querySelector<HTMLElement>('.el-menu-item.is-active')
+    active?.scrollIntoView({ block: 'nearest' })
+  },
+  { immediate: true },
+)
+
 const breadcrumb = computed(() => {
   const group = route.meta.group as string | undefined
   const title = route.meta.title as string | undefined
@@ -83,20 +100,22 @@ async function handleLogout(): Promise<void> {
         </div>
       </div>
 
-      <el-menu
-        :default-active="activePath"
-        :collapse="collapsed"
-        :collapse-transition="false"
-        router
-        class="menu"
-      >
-        <el-menu-item-group v-for="group in menuGroups" :key="group.name" :title="group.name">
-          <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path">
-            <el-icon><component :is="item.icon" /></el-icon>
-            <template #title>{{ item.title }}</template>
-          </el-menu-item>
-        </el-menu-item-group>
-      </el-menu>
+      <div ref="menuScroll" class="menu-scroll">
+        <el-menu
+          :default-active="activePath"
+          :collapse="collapsed"
+          :collapse-transition="false"
+          router
+          class="menu"
+        >
+          <el-menu-item-group v-for="group in menuGroups" :key="group.name" :title="group.name">
+            <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path">
+              <el-icon><component :is="item.icon" /></el-icon>
+              <template #title>{{ item.title }}</template>
+            </el-menu-item>
+          </el-menu-item-group>
+        </el-menu>
+      </div>
     </el-aside>
 
     <el-container>
@@ -143,11 +162,17 @@ async function handleLogout(): Promise<void> {
 .aside {
   background: #0f1a2b;
   transition: width 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  /* 宽度动画时裁掉溢出，但纵向滚动交给 .menu-scroll —— 1366×768 上 10 个菜单项 + 5 个分组标题
+     会超过可视高度，若这里 overflow:hidden 且菜单不可滚，最后一组（系统管理）直接被裁掉，
+     表现为"明明有权限却找不到页面"。 */
   overflow: hidden;
 }
 
 .brand {
   height: var(--sd-header-h);
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -179,6 +204,32 @@ async function handleLogout(): Promise<void> {
   color: #7d8ca3;
   font-size: 11px;
   letter-spacing: 0.5px;
+}
+
+.menu-scroll {
+  flex: 1 1 auto;
+  /* flex 子项默认 min-height:auto，不显式设 0 的话内容多高就撑多高，滚动条永不出现 */
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 12px;
+}
+
+.menu-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.menu-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+}
+
+.menu-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.menu-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .menu {

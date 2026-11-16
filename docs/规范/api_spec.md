@@ -27,7 +27,7 @@
 | CRUD | /api/v1/eval/cases；POST /eval/run | 评估用例管理；运行选中/全部启用用例 |
 | CRUD | /api/v1/models, POST /models/{id}/test | 模型服务管理与连通性测试 |
 | CRUD | /api/v1/system/roles, /roles/{id}/permissions | 角色权限矩阵（保存后需重新登录生效） |
-| GET | /api/v1/system/dicts, /system/logs | 数据字典、操作日志 |
+| GET | /api/v1/system/dicts, /system/logs, /system/logs/modules | 数据字典、操作日志、日志模块下拉（按库里实际 module 聚合，含条数） |
 
 ## 出参红线
 工单与用户相关接口：员工姓名/工号必须经 desensitize()；禁止直接返回 ORM 对象或原始字典。
