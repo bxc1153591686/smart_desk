@@ -28,7 +28,7 @@ const visibleModules = computed(() => modules.filter((m) => userStore.hasPerm(m.
         <div>
           <div class="hello">你好，{{ profile?.name }}</div>
           <div class="sub">
-            当前角色 <b>{{ profile?.role_name }}</b>，共 {{ profile?.perms.length ?? 0 }} 个权限码。
+            当前角色 <b>{{ profile?.role_name }}</b>，共 {{ profile?.perms?.length ?? 0 }} 个权限码。
             左侧菜单只显示你有权进入的页面。
           </div>
         </div>
