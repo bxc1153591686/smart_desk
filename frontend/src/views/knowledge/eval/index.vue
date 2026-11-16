@@ -147,6 +147,15 @@ async function openCompare(): Promise<void> {
   }
 }
 
+/** 按运行名称取该批的格子。
+ *
+ * 不能按位置取：某批没跑过这条用例时后端的 cells 里就没有这一项，按位置会张冠李戴，
+ * 把 B 的结果显示在 A 的列下——对比页最不能出的错就是这个。
+ */
+function cellOf(row: EvalCompare['rows'][number], runName: string): EvalCompare['rows'][number]['cells'][number] | null {
+  return row.cells.find((c) => c.run_name === runName) ?? null
+}
+
 /** 同一用例在两批里的对比结论：先说通过情况，再说排序质量，最后才是片段数 */
 function verdict(row: EvalCompare['rows'][number]): string {
   if (row.cells.length < 2) return '仅一批有结果'
@@ -480,7 +489,7 @@ function pct(v: number): string {
         </el-table-column>
         <el-table-column label="首位命中" width="96">
           <template #default="{ row }">
-            <span class="num nowrap">{{ pct(row.top1_rate) }}</span>
+            <span class="num nowrap">{{ row.top1_rate == null ? '—' : pct(row.top1_rate) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="通过" width="86">
@@ -508,7 +517,7 @@ function pct(v: number): string {
             </div>
             <div class="compare-metrics">
               <span>命中率 {{ pct(r.hit_rate) }}</span>
-              <span>首位 {{ pct(r.top1_rate) }}</span>
+              <span>首位 {{ r.top1_rate == null ? '—' : pct(r.top1_rate) }}</span>
               <span>{{ r.passed }}/{{ r.total }}</span>
             </div>
           </div>
@@ -527,19 +536,22 @@ function pct(v: number): string {
             width="150"
           >
             <template #default="{ row }">
-              <template v-if="row.cells[idx]">
+              <template v-if="cellOf(row, run.run_name)">
                 <div class="cell-pass">
-                  <el-tag size="small" :type="row.cells[idx].passed ? 'success' : 'danger'">
-                    {{ row.cells[idx].passed ? '通过' : '不通过' }}
+                  <el-tag size="small" :type="cellOf(row, run.run_name)!.passed ? 'success' : 'danger'">
+                    {{ cellOf(row, run.run_name)!.passed ? '通过' : '不通过' }}
                   </el-tag>
                   <span v-if="row.min_chunks > 0" class="muted nowrap">
-                    {{ row.cells[idx].hit_chunks }} 片段
+                    {{ cellOf(row, run.run_name)!.hit_chunks }} 片段
                   </span>
                 </div>
                 <div class="cell-sub">
-                  <span v-if="row.cells[idx].top1_hit" class="top1-on">首位命中</span>
-                  <span v-else-if="row.min_chunks > 0" class="muted">首位未中</span>
-                  <span class="muted">{{ row.cells[idx].cost_ms ? `${(row.cells[idx].cost_ms! / 1000).toFixed(1)}s` : '—' }}</span>
+                  <span v-if="cellOf(row, run.run_name)!.top1_hit" class="top1-on">首位命中</span>
+                  <span v-else-if="!cellOf(row, run.run_name)!.top1_eval" class="muted">首位未测</span>
+                  <span v-else class="muted">首位未中</span>
+                  <span class="muted">
+                    {{ cellOf(row, run.run_name)!.cost_ms ? `${(cellOf(row, run.run_name)!.cost_ms! / 1000).toFixed(1)}s` : '—' }}
+                  </span>
                 </div>
               </template>
               <span v-else class="muted">未运行</span>
@@ -612,6 +624,7 @@ function pct(v: number): string {
           <el-table-column label="首位" width="76">
             <template #default="{ row }">
               <span v-if="row.min_chunks === 0" class="muted">—</span>
+              <span v-else-if="!row.top1_eval" class="muted">未测</span>
               <span v-else-if="row.top1_hit" class="top1-on">命中</span>
               <span v-else class="muted">未中</span>
             </template>

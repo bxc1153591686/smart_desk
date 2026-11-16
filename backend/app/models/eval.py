@@ -73,6 +73,12 @@ class BizEvalRun(Base, PkMixin, TimestampMixin):
         server_default="0",
         comment="1 排序第一的片段来自预期文档；衡量排序质量（命中率饱和时才有区分度）",
     )
+    top1_eval: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        comment="1 本次运行计算了首位命中；0 表示用例当时没填预期文档（统计时应显示未测）",
+    )
     top_k: Mapped[int | None] = mapped_column(
         SmallInteger, comment="本次运行使用的 K：换 K 结果不可比，必须随结果记录"
     )

@@ -67,6 +67,7 @@ class EvalRunItemOut(BaseModel):
     hit_chunks: int = 0
     hit_docs: int = 0
     top1_hit: bool = Field(default=False, description="排序第一的片段是否来自预期文档")
+    top1_eval: bool = Field(default=False, description="本次是否计算了首位命中（false 表示未测）")
     passed: bool = Field(description="自动判定：资料内用例看命中数，资料外用例看是否明说没资料")
     insufficient: bool = False
     grounded: bool = False
@@ -86,8 +87,9 @@ class EvalRunOut(BaseModel):
     hit_rate: float = Field(description="Top-K 命中率 = 通过用例 / 总用例")
     grounded_rate: float = Field(description="有依据回答比例 = 带引用回答 / 资料内用例")
     no_answer_rate: float = Field(description="无依据问题正确处理率 = 明说没资料 / 资料外用例")
-    top1_rate: float = Field(
-        default=0, description="首位命中率 = 排序第一命中预期文档 / 填了预期文档的用例"
+    top1_rate: float | None = Field(
+        default=None,
+        description="首位命中率 = 排序第一命中预期文档 / 填了预期文档的用例；该批没填则为 null",
     )
     top_k: int
     min_score: float
@@ -108,7 +110,7 @@ class EvalRunInfoOut(BaseModel):
     hit_rate: float = 0.0
     grounded_rate: float = 0.0
     no_answer_rate: float = 0.0
-    top1_rate: float = 0.0
+    top1_rate: float | None = None
     top_k: int = 5
     min_score: float = 0.0
     retrieval_mode: str | None = None
@@ -122,6 +124,7 @@ class EvalCompareCellOut(BaseModel):
     hit_chunks: int = 0
     hit_docs: int = 0
     top1_hit: bool = False
+    top1_eval: bool = False
     passed: bool = False
     insufficient: bool = False
     grounded: bool = False

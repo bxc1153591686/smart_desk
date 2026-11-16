@@ -185,6 +185,7 @@ class EvalService:
                 insufficient=0,
                 grounded=0,
                 top1_hit=0,
+                top1_eval=1 if case.expected_doc else 0,
                 top_k=top_k,
                 min_score=min_score,
                 retrieval_mode=mode,
@@ -258,15 +259,18 @@ class EvalService:
         return await self._summarize(run_name, runs)
 
     async def list_runs(self, limit: int = 20) -> list[EvalRunInfoOut]:
-        """最近的运行批次（新的在前）。参数对比页要能选"上一次"和"这一次"。"""
-        rows = await self.repo.recent_runs(limit * 40)
-        grouped: dict[str, list[BizEvalRun]] = {}
-        for row in rows:
-            grouped.setdefault(row.run_name, []).append(row)
-            if len(grouped) >= limit:
-                break
-        if not grouped:
+        """最近的运行批次（新的在前）。参数对比页要能选"上一次"和"这一次"。
+
+        按名称取全量行：一批 16 条就必须按 16 条汇总，不能因为分页/上限只拿到几条。
+        """
+        names = await self.repo.recent_run_names(limit)
+        if not names:
             return []
+        rows = await self.repo.runs_by_names(names)
+        grouped: dict[str, list[BizEvalRun]] = {name: [] for name in names}
+        for row in rows:
+            grouped[row.run_name].append(row)
+        grouped = {name: runs for name, runs in grouped.items() if runs}
         cases = {c.id: c for c in await self.repo.cases_by_ids(
             list({r.case_id for rows_ in grouped.values() for r in rows_})
         )}
@@ -329,6 +333,7 @@ class EvalService:
                         hit_chunks=run.hit_chunks,
                         hit_docs=run.hit_docs,
                         top1_hit=bool(run.top1_hit),
+                        top1_eval=bool(run.top1_eval),
                         passed=self._passed(case, run),
                         insufficient=bool(run.insufficient),
                         grounded=bool(run.grounded),
@@ -424,7 +429,9 @@ class EvalService:
             if case.min_chunks > 0:
                 inside_total += 1
                 inside_grounded += 1 if r.grounded else 0
-                if case.expected_doc:  # 只有填了预期文档的用例才进首位命中统计
+                # 只统计"这次真的算了首位命中"的行：用例后来补了预期文档，不能让历史批次
+                # 突然多出一个 0%（那是"没测"，不是"全没排对"）
+                if r.top1_eval:
                     top1_total += 1
                     top1_hit += 1 if r.top1_hit else 0
             else:
@@ -442,6 +449,7 @@ class EvalService:
                     hit_chunks=r.hit_chunks,
                     hit_docs=r.hit_docs,
                     top1_hit=bool(r.top1_hit),
+                    top1_eval=bool(r.top1_eval),
                     passed=ok,
                     insufficient=bool(r.insufficient),
                     grounded=bool(r.grounded),
@@ -465,7 +473,8 @@ class EvalService:
             hit_rate=round(passed / total, 4) if total else 0.0,
             grounded_rate=round(inside_grounded / inside_total, 4) if inside_total else 0.0,
             no_answer_rate=round(outside_passed / outside_total, 4) if outside_total else 0.0,
-            top1_rate=round(top1_hit / top1_total, 4) if top1_total else 0.0,
+            # 没有可统计的用例时给 None（页面显示"—"），不给 0：0% 会被读成"一条都没排对"
+            top1_rate=round(top1_hit / top1_total, 4) if top1_total else None,
             top_k=(first.top_k if first and first.top_k else settings.rag_top_k),
             min_score=(
                 float(first.min_score)

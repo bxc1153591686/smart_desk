@@ -100,14 +100,26 @@ class EvalRepository:
         )
         return list(rows.all())
 
-    async def recent_runs(self, limit_rows: int) -> list[BizEvalRun]:
-        """最近若干条结果行（新的在前）。按行取、在服务层按 run_name 分组：
+    async def recent_run_names(self, limit: int) -> list[str]:
+        """最近若干批运行的名称（新的在前）。
 
-        直接 group by 拿不到每批的 K/阈值/检索方式（这些字段在同批每行都相同），
-        与其写一堆聚合函数，不如取回最近几百行在内存里分组——量级小、可读性好。
+        分两步取：先按 run_name 分组拿名称，再按名称取全量行。
+        一步式"取最近 N 行再分组"会**截断最早那一批**——16 条只取到 2 条，
+        汇总出来的命中率就是那 2 条的命中率，比没有数字更误导人。
         """
+        rows = await self.db.execute(
+            select(BizEvalRun.run_name, func.max(BizEvalRun.id).label("last_id"))
+            .group_by(BizEvalRun.run_name)
+            .order_by(func.max(BizEvalRun.id).desc())
+            .limit(limit)
+        )
+        return [name for name, _ in rows.all()]
+
+    async def runs_by_names(self, names: list[str]) -> list[BizEvalRun]:
+        if not names:
+            return []
         rows = await self.db.scalars(
-            select(BizEvalRun).order_by(BizEvalRun.id.desc()).limit(limit_rows)
+            select(BizEvalRun).where(BizEvalRun.run_name.in_(names)).order_by(BizEvalRun.id)
         )
         return list(rows.all())
 

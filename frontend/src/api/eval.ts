@@ -30,6 +30,8 @@ export interface EvalRunItem {
   hit_docs: number
   /** 排序第一的片段是否来自预期文档 */
   top1_hit: boolean
+  /** 本次是否计算了首位命中：false 表示用例当时没填预期文档 */
+  top1_eval: boolean
   passed: boolean
   insufficient: boolean
   grounded: boolean
@@ -49,7 +51,8 @@ export interface EvalRun {
   hit_rate: number
   grounded_rate: number
   no_answer_rate: number
-  top1_rate: number
+  /** 该批没有填预期文档的用例时为 null（页面显示 —），不是 0% */
+  top1_rate: number | null
   top_k: number
   min_score: number
   retrieval_mode: string | null
@@ -92,7 +95,8 @@ export interface EvalRunInfo {
   hit_rate: number
   grounded_rate: number
   no_answer_rate: number
-  top1_rate: number
+  /** 该批没有填预期文档的用例时为 null（页面显示 —），不是 0% */
+  top1_rate: number | null
   top_k: number
   min_score: number
   retrieval_mode: string | null
@@ -106,6 +110,7 @@ export interface EvalCompareCell {
   hit_chunks: number
   hit_docs: number
   top1_hit: boolean
+  top1_eval: boolean
   passed: boolean
   insufficient: boolean
   grounded: boolean
