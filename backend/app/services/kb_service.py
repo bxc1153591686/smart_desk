@@ -32,9 +32,10 @@ from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.rag import RagChunk, RagDocument
-from app.rag import loader
+from app.rag import bm25, loader, reranker, retriever
 from app.rag.chunker import chunk_text
 from app.rag.embedder import get_embedder
+from app.rag.retriever import Candidate
 from app.rag.vector_store import get_vector_store
 from app.repositories.kb_repo import KbRepository
 from app.repositories.user_repo import UserRepository
@@ -50,6 +51,20 @@ from app.services import op_log_service
 from app.utils.desensitize import mask_name
 
 logger = logging.getLogger(__name__)
+
+
+def _chunk_id_of(vector_id: str) -> int | None:
+    """vector_id 的格式是 `ch{chunk_id}`（见 _ingest）。
+
+    解析失败返回 None 而不是抛错：向量库里混进一条格式不对的 id 时，
+    应该跳过它继续检索，而不是让整个知识库搜不出东西。
+    """
+    if not vector_id.startswith("ch"):
+        return None
+    try:
+        return int(vector_id[2:])
+    except ValueError:
+        return None
 
 
 class KbService:
@@ -174,6 +189,8 @@ class KbService:
             ip=ip,
         )
         await self.db.commit()
+        # 关键词索引跟着片段走：写成功就失效，下次检索按新 fingerprint 重建
+        bm25.invalidate()
         # create_at 是服务端默认值，INSERT 后未加载；异步会话惰性加载会抛 MissingGreenlet
         await self.db.refresh(doc)
         names = await self.users.names_by_ids([user.id])
@@ -270,6 +287,7 @@ class KbService:
             ip=ip,
         )
         await self.db.commit()
+        bm25.invalidate()
         await self.db.refresh(doc)
         names = await self.users.names_by_ids([doc.owner_id] if doc.owner_id else [])
         return await self._to_out(doc, names.get(doc.owner_id or 0))
@@ -291,31 +309,112 @@ class KbService:
             ip=ip,
         )
         await self.db.commit()
+        bm25.invalidate()
         # 原始文件保留：软删除要可追溯，误删后还能拿文件重建；空间由运维脚本清理
 
     # ------------------------------------------------------------------ 检索
-    async def search(self, query: str, top_k: int, document_ids: list[int] | None) -> KbSearchOut:
-        started = time.perf_counter()
-        vec = (await self.embedder.embed([query]))[0]
-        where = {"document_id": {"$in": document_ids}} if document_ids else None
-        hits = await self.vectors.query(vec, top_k=top_k, where=where)
+    async def search(
+        self,
+        query: str,
+        top_k: int,
+        document_ids: list[int] | None,
+        *,
+        mode: str | None = None,
+        extra_queries: list[str] | None = None,
+    ) -> KbSearchOut:
+        """检索：向量召回 → （可选）BM25 召回 → RRF 融合 → （可选）重排。
 
-        # Chroma 只当索引：正文与文档名一律回 MySQL 取，避免两处文本不一致
-        rows = await self.repo.chunks_by_vector_ids([h.vector_id for h in hits])
-        by_vector = {r.vector_id: r for r in rows}
-        doc_ids = {r.document_id for r in rows}
-        docs: dict[int, RagDocument] = {}
-        for did in doc_ids:
+        `extra_queries` 是改写后的问句（多轮消解 / 同义扩写）。它们**不替换**原问句，
+        而是一起检索后按片段取最高余弦合并：原问句永远是一路，避免改写把问题带偏后
+        连正确答案都召回不到。
+        """
+        started = time.perf_counter()
+        mode = mode or settings.rag_mode
+        queries = [query, *(q for q in (extra_queries or []) if q and q != query)]
+        pool = min(50, max(top_k, top_k * max(1, settings.rag_candidate_factor)))
+        where = {"document_id": {"$in": document_ids}} if document_ids else None
+        notes: list[str] = []
+
+        candidates: dict[int, Candidate] = {}
+        vec_order: list[int] = []
+        vectors = await self.embedder.embed(queries)
+
+        # ---- 第一路：向量。多条问句各查一遍，同一片段取最高余弦 ----
+        for vec in vectors:
+            for hit in await self.vectors.query(vec, top_k=pool, where=where):
+                chunk_id = _chunk_id_of(hit.vector_id)
+                if chunk_id is None:
+                    continue
+                cand = candidates.setdefault(chunk_id, Candidate(chunk_id=chunk_id))
+                cand.vec_score = max(cand.vec_score, hit.score)
+                cand.add_match("vector")
+                vec_order.append(chunk_id)
+        # 去重但保留首次出现的名次：同一片段被两条问句命中时，按更好的名次参与融合
+        vec_order = list(dict.fromkeys(vec_order))
+
+        # ---- 第二路：BM25（仅词面命中，不做阈值判断）----
+        bm25_order: list[int] = []
+        if mode != "vector":
+            bm25_order = await self._bm25_recall(queries, pool, document_ids, candidates, notes)
+            if bm25_order:
+                # BM25 召回的片段没参与向量检索，补算余弦：阈值口径必须统一
+                missing = [
+                    f"ch{cid}" for cid in bm25_order if candidates[cid].vec_score == 0.0
+                ]
+                sims = await self.vectors.similarities(vectors[0], missing) if missing else {}
+                for cid in bm25_order:
+                    if candidates[cid].vec_score == 0.0:
+                        candidates[cid].vec_score = sims.get(f"ch{cid}", 0.0)
+
+        # ---- 融合排序 ----
+        orders = [vec_order] if mode == "vector" else [vec_order, bm25_order]
+        fused = retriever.rrf([o for o in orders if o])
+        for cid, score in fused.items():
+            candidates[cid].rank_score = round(score, 6)
+
+        ordered = sorted(
+            candidates.values(),
+            key=lambda c: (c.rank_score, c.vec_score),
+            reverse=True,
+        )
+
+        # ---- 重排：只在候选池的前若干条上跑，失败即降级 ----
+        rerank_model: str | None = None
+        if mode == "hybrid_rerank" and ordered:
+            rerank_pool = ordered[: min(len(ordered), max(10, top_k * 2))]
+            rows = await self.repo.chunks_by_ids([c.chunk_id for c in rerank_pool])
+            by_id = {r.id: r for r in rows}
+            docs = [by_id[c.chunk_id].content for c in rerank_pool if c.chunk_id in by_id]
+            outcome = await reranker.rerank(query, docs)
+            if outcome is None:
+                notes.append("重排不可用，本次按向量+关键词融合排序")
+            else:
+                rerank_model = outcome.model
+                # order 是 docs 的下标，回填到候选上；没进重排池的保持原相对顺序
+                for new_rank, idx in enumerate(outcome.order):
+                    if idx >= len(rerank_pool):
+                        continue
+                    cand = rerank_pool[idx]
+                    cand.rerank_score = outcome.scores[new_rank]
+                ordered = retriever.order_by_rank(ordered)
+
+        top = ordered[:top_k]
+
+        # ---- 回 MySQL 取正文与文档名：Chroma 只当索引，两处文本不允许不一致 ----
+        rows = await self.repo.chunks_by_ids([c.chunk_id for c in top])
+        by_id = {r.id: r for r in rows}
+        docs_map: dict[int, RagDocument] = {}
+        for did in {r.document_id for r in rows}:
             d = await self.repo.get_document(did)
             if d is not None:  # 软删除的文档即使还有残留向量也不返回（R-08）
-                docs[did] = d
+                docs_map[did] = d
 
         items: list[KbSearchHit] = []
-        for h in hits:
-            row = by_vector.get(h.vector_id)
+        for cand in top:
+            row = by_id.get(cand.chunk_id)
             if row is None:
                 continue
-            doc = docs.get(row.document_id)
+            doc = docs_map.get(row.document_id)
             if doc is None:
                 continue
             items.append(
@@ -325,24 +424,81 @@ class KbService:
                     doc_name=doc.doc_name,
                     chunk_index=row.chunk_index,
                     page_no=row.page_no,
-                    score=h.score,
+                    score=cand.vec_score,
                     content=row.content,
                     citation=self._citation(doc, row),
+                    bm25_score=cand.bm25_score or None,
+                    rank_score=cand.rank_score,
+                    rerank_score=cand.rerank_score,
+                    matched_by=sorted(cand.matched_by),
                 )
             )
-        took = int((time.perf_counter() - started) * 1000)
-        note = None
+
         if not items:
             # 检索无结果 ≠ 模型失败：前者是正常业务结果（资料未覆盖），必须分开反馈（R-07）
-            note = "知识库中没有匹配内容；这属于资料未覆盖，不代表检索服务异常"
+            notes.append("知识库中没有匹配内容；这属于资料未覆盖，不代表检索服务异常")
+
         return KbSearchOut(
             query=query,
             top_k=top_k,
+            mode=mode,
+            queries=queries,
             hits=items,
-            took_ms=took,
+            took_ms=int((time.perf_counter() - started) * 1000),
             embedding=self.embedder.name,
-            note=note,
+            rerank=rerank_model,
+            note="；".join(notes) or None,
         )
+
+    async def _bm25_recall(
+        self,
+        queries: list[str],
+        pool: int,
+        document_ids: list[int] | None,
+        candidates: dict[int, Candidate],
+        notes: list[str],
+    ) -> list[int]:
+        """BM25 召回：返回 chunk_id 的有序列表。索引按 fingerprint 懒加载。
+
+        索引不可用时（超上限/建索引失败）只记 note 并返回空——混合检索退化成纯向量，
+        回答质量可能下降，但不会中断服务。
+        """
+        try:
+            fingerprint = await self.repo.chunk_fingerprint()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("读取分块指纹失败，跳过 BM25：%s", exc)
+            notes.append("关键词索引不可用，本次仅用向量检索")
+            return []
+        if fingerprint[0] == 0:
+            return []
+        if fingerprint[0] > settings.bm25_max_chunks:
+            notes.append(
+                f"片段数 {fingerprint[0]} 超过关键词索引上限 {settings.bm25_max_chunks}，"
+                "本次仅用向量检索"
+            )
+            return []
+
+        index = bm25.get_bm25_index()
+        if index.fingerprint != fingerprint:
+            index.build(await self.repo.all_chunks_for_index(), fingerprint)
+
+        order: list[int] = []
+        for q in queries:
+            for hit in index.search(q, pool):
+                cand = candidates.setdefault(hit.chunk_id, Candidate(chunk_id=hit.chunk_id))
+                cand.bm25_score = max(cand.bm25_score, hit.score)
+                cand.add_match("bm25")
+                order.append(hit.chunk_id)
+        order = list(dict.fromkeys(order))
+        if not order:
+            return []
+
+        # 文档范围过滤放在回表之后：索引里没有 document_id，硬塞进去只会让索引变脏
+        if document_ids:
+            rows = await self.repo.chunks_by_ids(order)
+            allowed = {r.id for r in rows if r.document_id in set(document_ids)}
+            order = [cid for cid in order if cid in allowed]
+        return order
 
     # ------------------------------------------------------------------ 统计
     async def stats(self) -> KbStatsOut:

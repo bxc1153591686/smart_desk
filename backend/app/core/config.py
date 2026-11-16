@@ -77,9 +77,24 @@ class Settings(BaseSettings):
     llm_timeout: float = 60.0
     # 会话记忆：注入最近 K 轮原文；更早轮次只给一句"此前讨论过"摘要（见 chat_service）
     memory_turns: int = 4
-    # 资料不足阈值：Top-1 相似度低于该值即判定"资料未覆盖"，直接固定话术、不调模型。
+    # 资料不足阈值：候选里最高的语义相似度低于该值即判定"资料未覆盖"，直接固定话术、不调模型。
     # 取值依据：S6 实测命中类 Top-1 为 0.64~0.75，资料外问题最高 0.44，取中间 0.52。
+    # 注意这是**余弦相似度**口径：换排序方式不换口径，否则历史评估结果不可比。
     rag_min_score: float = 0.52
+
+    # ---- 混合检索（阶段二）----
+    # 默认检索方式：vector 纯向量 / hybrid 向量+BM25 / hybrid_rerank 再叠一层重排
+    rag_mode: Literal["vector", "hybrid", "hybrid_rerank"] = "hybrid_rerank"
+    # 每路召回的候选倍数（相对 top_k）：融合要有"备选池"，池子太小 RRF 等于没做
+    rag_candidate_factor: int = 3
+    # BM25 索引的内存上限：超过就不建索引、退回纯向量（几百篇文档的规模完全够用）
+    bm25_max_chunks: int = 20000
+    # 重排：none 只融合 / dashscope 调 gte-rerank-v2（APAC 内网调用 <1s）
+    rag_rerank_provider: Literal["none", "dashscope"] = "dashscope"
+    rag_rerank_model: str = "gte-rerank-v2"
+    rag_rerank_timeout: float = 8.0
+    # 查询改写：多轮追问转独立问句（chat）＋ 同义扩写（评估/检索页可选开关）
+    rag_rewrite_enabled: bool = True
 
     # ---- LangSmith（阶段三起使用；APAC 端点缺一不可）----
     langsmith_tracing: bool = False

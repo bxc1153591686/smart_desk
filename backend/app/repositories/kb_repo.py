@@ -88,6 +88,29 @@ class KbRepository:
         rows = await self.db.scalars(select(RagChunk).where(RagChunk.vector_id.in_(vector_ids)))
         return list(rows.all())
 
+    async def chunks_by_ids(self, chunk_ids: list[int]) -> list[RagChunk]:
+        """BM25 召回的是 chunk_id（它不经过向量库），这里按主键回表。"""
+        if not chunk_ids:
+            return []
+        rows = await self.db.scalars(select(RagChunk).where(RagChunk.id.in_(chunk_ids)))
+        return list(rows.all())
+
+    async def chunk_fingerprint(self) -> tuple[int, int]:
+        """(片段数, 最大 id)：BM25 索引靠它判断要不要重建。
+
+        用 count + max(id) 而不是 update_at：写入只增不改，删除会让 count 变小，
+        两者的组合足以覆盖"上传/删除/重建索引"三种变更，且比扫全表便宜。
+        """
+        row = (
+            await self.db.execute(select(func.count(), func.max(RagChunk.id)).select_from(RagChunk))
+        ).one()
+        return int(row[0] or 0), int(row[1] or 0)
+
+    async def all_chunks_for_index(self) -> list[tuple[int, str]]:
+        """BM25 建索引用：只取 id 与正文，不实例化 ORM 对象（几千行时差别明显）。"""
+        rows = await self.db.execute(select(RagChunk.id, RagChunk.content))
+        return [(int(cid), content or "") for cid, content in rows.all()]
+
     async def count_chunks(self) -> int:
         return (await self.db.execute(select(func.count()).select_from(RagChunk))).scalar_one()
 

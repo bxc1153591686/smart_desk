@@ -131,10 +131,31 @@ class VectorStore:
             )
         return hits
 
+    async def similarities(self, vector: list[float], ids: list[str]) -> dict[str, float]:
+        """按 id 取回向量并本地算余弦。
+
+        为什么需要它：BM25 召回的片段没参与向量检索，但"资料是否覆盖"的阈值是余弦口径，
+        必须给这些候选补一个真实的余弦分，否则它们要么被当成 0（误判资料不足），
+        要么得换一套打分标准（历史评估结果就不可比了）。
+        候选只有十几条，取回来本地算比再查一次向量库便宜。
+        """
+        if not ids:
+            return {}
+        col = self._ensure()
+        res = await asyncio.to_thread(col.get, ids=ids, include=["embeddings"])
+        raw_ids = res.get("ids") or []
+        raw_vecs = res.get("embeddings")
+        if raw_vecs is None:
+            return {}
+        out: dict[str, float] = {}
+        for vid, emb in zip(raw_ids, raw_vecs, strict=False):
+            score = _cosine(vector, [float(x) for x in emb])
+            out[str(vid)] = round(score, 4)
+        return out
+
     async def count(self) -> int:
         col = self._ensure()
         return int(await asyncio.to_thread(col.count))
-
     async def health(self) -> dict:
         col = self._ensure()
         return {
@@ -146,6 +167,19 @@ class VectorStore:
 
 
 _store: VectorStore | None = None
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    """余弦相似度。Chroma 存的是原始向量（不是单位向量），所以必须自己算模长。"""
+    if len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    if not na or not nb:
+        return 0.0
+    return dot / (na * nb)
+
 
 
 def get_vector_store() -> VectorStore:

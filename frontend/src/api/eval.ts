@@ -5,6 +5,8 @@ export interface EvalCase {
   id: number
   question: string
   expected_hit: string | null
+  /** 预期排序第一的文档名（子串匹配）；填了才统计首位命中率 */
+  expected_doc: string | null
   min_chunks: number
   min_docs: number
   category: string | null
@@ -26,6 +28,8 @@ export interface EvalRunItem {
   min_docs: number
   hit_chunks: number
   hit_docs: number
+  /** 排序第一的片段是否来自预期文档 */
+  top1_hit: boolean
   passed: boolean
   insufficient: boolean
   grounded: boolean
@@ -45,8 +49,11 @@ export interface EvalRun {
   hit_rate: number
   grounded_rate: number
   no_answer_rate: number
+  top1_rate: number
   top_k: number
   min_score: number
+  retrieval_mode: string | null
+  expand_query: boolean
   model: string | null
   took_ms: number
   items: EvalRunItem[]
@@ -60,18 +67,73 @@ export interface EvalStats {
   last_run_at: string | null
   last_hit_rate: number | null
   last_grounded_rate: number | null
+  last_top1_rate: number | null
   top_k: number
   min_score: number
+  retrieval_mode: string | null
   model: string | null
 }
 
 export interface EvalCasePayload {
   question: string
   expected_hit?: string | null
+  expected_doc?: string | null
   min_chunks: number
   min_docs: number
   category?: string | null
   enabled: number
+}
+
+export interface EvalRunInfo {
+  run_name: string
+  create_at: string
+  total: number
+  passed: number
+  hit_rate: number
+  grounded_rate: number
+  no_answer_rate: number
+  top1_rate: number
+  top_k: number
+  min_score: number
+  retrieval_mode: string | null
+  expand_query: boolean
+  model: string | null
+  avg_cost_ms: number | null
+}
+
+export interface EvalCompareCell {
+  run_name: string
+  hit_chunks: number
+  hit_docs: number
+  top1_hit: boolean
+  passed: boolean
+  insufficient: boolean
+  grounded: boolean
+  cost_ms: number | null
+}
+
+export interface EvalCompareRow {
+  case_id: number
+  question: string
+  category: string | null
+  min_chunks: number
+  min_docs: number
+  expected_doc: string | null
+  cells: EvalCompareCell[]
+}
+
+export interface EvalCompare {
+  runs: EvalRunInfo[]
+  rows: EvalCompareRow[]
+}
+
+export interface EvalRunPayload {
+  case_ids?: number[]
+  run_name?: string
+  top_k?: number
+  min_score?: number
+  retrieval_mode?: 'vector' | 'hybrid' | 'hybrid_rerank'
+  expand_query?: boolean
 }
 
 export const evalApi = {
@@ -94,11 +156,23 @@ export const evalApi = {
   remove: (id: number) => request<null>({ url: `/eval/cases/${id}`, method: 'delete' }),
 
   /** 10 条用例串行跑约 30~90 秒（避开模型限流），超时要放宽 */
-  run: (data: { case_ids?: number[]; run_name?: string }) =>
+  run: (data: EvalRunPayload) =>
     request<EvalRun>({ url: '/eval/run', method: 'post', data, timeout: 600000 }),
 
   runDetail: (runName: string) =>
     request<EvalRun>({ url: `/eval/runs/${encodeURIComponent(runName)}` }),
+
+  /** 最近运行批次：参数对比的候选来源 */
+  runs: (limit = 20) => request<EvalRunInfo[]>({ url: '/eval/runs', params: { limit } }),
+
+  /** 至少两批才能对比：逐条对齐，看换参数后哪条变好/变坏 */
+  compare: (names: string[]) =>
+    // indexes: null 让数组序列化成 names=a&names=b（axios 默认会加 []，FastAPI 不认）
+    request<EvalCompare>({
+      url: '/eval/compare',
+      params: { names },
+      paramsSerializer: { indexes: null },
+    }),
 
   judge: (runId: number, manual_judge: 'pass' | 'fail') =>
     request<EvalRun>({ url: `/eval/runs/${runId}/judge`, method: 'post', data: { manual_judge } }),

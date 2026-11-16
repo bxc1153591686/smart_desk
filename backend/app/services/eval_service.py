@@ -33,13 +33,17 @@ from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.eval import BizEvalCase, BizEvalRun
-from app.rag import pipeline
+from app.rag import pipeline, rewrite
 from app.repositories.eval_repo import EvalRepository
 from app.schemas.eval import (
     EvalCaseIn,
     EvalCaseOut,
+    EvalCompareCellOut,
+    EvalCompareOut,
+    EvalCompareRowOut,
     EvalJudgeIn,
     EvalRunIn,
+    EvalRunInfoOut,
     EvalRunItemOut,
     EvalRunOut,
     EvalStatsOut,
@@ -78,6 +82,7 @@ class EvalService:
         case = BizEvalCase(
             question=data.question.strip(),
             expected_hit=data.expected_hit,
+            expected_doc=(data.expected_doc or "").strip() or None,
             min_chunks=data.min_chunks,
             min_docs=data.min_docs if data.min_chunks else 0,
             category=data.category,
@@ -107,6 +112,7 @@ class EvalService:
         case = await self._require_case(case_id)
         case.question = data.question.strip()
         case.expected_hit = data.expected_hit
+        case.expected_doc = (data.expected_doc or "").strip() or None
         case.min_chunks = data.min_chunks
         # 资料外用例不要求资料份数，避免"0 片段 + 1 份资料"这种自相矛盾的存法
         case.min_docs = data.min_docs if data.min_chunks else 0
@@ -159,8 +165,10 @@ class EvalService:
         while await self.repo.has_run_name(run_name):
             suffix += 1
             run_name = f"{base_name}-{suffix}"
-        top_k = settings.rag_top_k
-        min_score = settings.rag_min_score
+        top_k = data.top_k or settings.rag_top_k
+        min_score = data.min_score if data.min_score is not None else settings.rag_min_score
+        mode = data.retrieval_mode or settings.rag_mode
+        expand = data.expand_query
         kb = KbService(self.db)
         started = time.perf_counter()
 
@@ -176,8 +184,11 @@ class EvalService:
                 citations=None,
                 insufficient=0,
                 grounded=0,
+                top1_hit=0,
                 top_k=top_k,
                 min_score=min_score,
+                retrieval_mode=mode,
+                expand_query=1 if expand else 0,
                 manual_judge="pending",
                 cost_ms=None,
                 model=None,
@@ -186,11 +197,22 @@ class EvalService:
                 update_at=datetime.now(),
             )
             try:
-                search = await kb.search(case.question, top_k, None)
-                rag = await pipeline.answer(case.question, search.hits)
+                # 扩写在批量评估里是"同义扩写"：改写类用例靠它把召回面铺开。
+                # 失败返回空列表，只影响本条的召回面，不中断整批。
+                extra: list[str] = []
+                if expand:
+                    extra, _expand_note = await rewrite.expand_queries(case.question)
+                search = await kb.search(
+                    case.question, top_k, None, mode=mode, extra_queries=extra
+                )
+                rag = await pipeline.answer(case.question, search.hits, min_score=min_score)
                 effective = [h for h in search.hits if h.score >= min_score]
                 row.hit_chunks = len(effective)
                 row.hit_docs = len({h.document_id for h in effective})
+                # 首位命中：排序第一的片段是否来自预期文档。命中率一旦饱和（全过），
+                # 这是唯一还能看出"排序变好还是变坏"的口径。
+                if case.expected_doc and search.hits:
+                    row.top1_hit = 1 if case.expected_doc in search.hits[0].doc_name else 0
                 row.answer = rag.answer
                 row.citations = [c.to_dict() for c in rag.citations] or None
                 row.insufficient = 1 if rag.insufficient else 0
@@ -211,7 +233,13 @@ class EvalService:
             module="eval",
             action="run",
             target=f"run:{run_name}",
-            detail={"cases": len(cases), "top_k": top_k, "min_score": min_score},
+            detail={
+                "cases": len(cases),
+                "top_k": top_k,
+                "min_score": min_score,
+                "mode": mode,
+                "expand": expand,
+            },
             ip=ip,
         )
         await self.db.commit()
@@ -228,6 +256,118 @@ class EvalService:
         if run_id is not None:
             runs = [r for r in runs if r.id == run_id] or runs
         return await self._summarize(run_name, runs)
+
+    async def list_runs(self, limit: int = 20) -> list[EvalRunInfoOut]:
+        """最近的运行批次（新的在前）。参数对比页要能选"上一次"和"这一次"。"""
+        rows = await self.repo.recent_runs(limit * 40)
+        grouped: dict[str, list[BizEvalRun]] = {}
+        for row in rows:
+            grouped.setdefault(row.run_name, []).append(row)
+            if len(grouped) >= limit:
+                break
+        if not grouped:
+            return []
+        cases = {c.id: c for c in await self.repo.cases_by_ids(
+            list({r.case_id for rows_ in grouped.values() for r in rows_})
+        )}
+        out: list[EvalRunInfoOut] = []
+        for name, runs in grouped.items():
+            summary = await self._summarize(name, runs, cases=cases)
+            costs = [r.cost_ms for r in runs if r.cost_ms]
+            out.append(
+                EvalRunInfoOut(
+                    run_name=name,
+                    create_at=max(r.create_at for r in runs),
+                    total=summary.total,
+                    passed=summary.passed,
+                    hit_rate=summary.hit_rate,
+                    grounded_rate=summary.grounded_rate,
+                    no_answer_rate=summary.no_answer_rate,
+                    top1_rate=summary.top1_rate,
+                    top_k=summary.top_k,
+                    min_score=summary.min_score,
+                    retrieval_mode=summary.retrieval_mode,
+                    expand_query=summary.expand_query,
+                    model=summary.model,
+                    avg_cost_ms=int(sum(costs) / len(costs)) if costs else None,
+                )
+            )
+        return out
+
+    async def compare(self, names: list[str]) -> EvalCompareOut:
+        """两批（或多批）运行逐条对比。
+
+        对比的价值在"同一条用例换了参数之后变好了还是变坏了"，所以按 case_id 对齐，
+        而不是按两边的顺序：两批用例集合可能不同（中途增删用例），缺的那格留空。
+        """
+        uniq = list(dict.fromkeys(n for n in names if n))
+        if len(uniq) < 2:
+            raise BizException(ErrorCode.PARAM_INVALID, "至少选择两次运行才能对比", 400)
+
+        runs_map: dict[str, list[BizEvalRun]] = {}
+        for name in uniq:
+            runs = await self.repo.runs_by_name(name)
+            if not runs:
+                raise BizException(ErrorCode.EVAL_RUN_FAILED, f"运行记录不存在：{name}", 404)
+            runs_map[name] = runs
+
+        case_ids = list({r.case_id for rows in runs_map.values() for r in rows})
+        cases = {c.id: c for c in await self.repo.cases_by_ids(case_ids)}
+        infos = [await self._summarize(name, runs_map[name], cases=cases) for name in uniq]
+
+        ordered_cases = sorted(cases.values(), key=lambda c: c.id)
+        rows: list[EvalCompareRowOut] = []
+        for case in ordered_cases:
+            cells: list[EvalCompareCellOut] = []
+            for name in uniq:
+                run = next((r for r in runs_map[name] if r.case_id == case.id), None)
+                if run is None:
+                    continue  # 这一批没跑这条用例：留空，不补 0（0 会被读成"完全没命中"）
+                cells.append(
+                    EvalCompareCellOut(
+                        run_name=name,
+                        hit_chunks=run.hit_chunks,
+                        hit_docs=run.hit_docs,
+                        top1_hit=bool(run.top1_hit),
+                        passed=self._passed(case, run),
+                        insufficient=bool(run.insufficient),
+                        grounded=bool(run.grounded),
+                        cost_ms=run.cost_ms,
+                    )
+                )
+            rows.append(
+                EvalCompareRowOut(
+                    case_id=case.id,
+                    question=case.question,
+                    category=case.category,
+                    min_chunks=case.min_chunks,
+                    min_docs=case.min_docs,
+                    expected_doc=case.expected_doc,
+                    cells=cells,
+                )
+            )
+
+        return EvalCompareOut(
+            runs=[
+                EvalRunInfoOut(
+                    run_name=info.run_name,
+                    create_at=max(r.create_at for r in runs_map[info.run_name]),
+                    total=info.total,
+                    passed=info.passed,
+                    hit_rate=info.hit_rate,
+                    grounded_rate=info.grounded_rate,
+                    no_answer_rate=info.no_answer_rate,
+                    top1_rate=info.top1_rate,
+                    top_k=info.top_k,
+                    min_score=info.min_score,
+                    retrieval_mode=info.retrieval_mode,
+                    expand_query=info.expand_query,
+                    model=info.model,
+                )
+                for info in infos
+            ],
+            rows=rows,
+        )
 
     async def judge(self, run_id: int, data: EvalJudgeIn, user: CurrentUser) -> EvalRunOut:
         run = await self.repo.get_run(run_id)
@@ -246,6 +386,7 @@ class EvalService:
             runs=await self.repo.count_runs(),
             top_k=settings.rag_top_k,
             min_score=settings.rag_min_score,
+            retrieval_mode=settings.rag_mode,
             model=settings.llm_model,
         )
         if last_name:
@@ -255,15 +396,24 @@ class EvalService:
             out.last_run_at = max((r.create_at for r in runs), default=None)
             out.last_hit_rate = summary.hit_rate
             out.last_grounded_rate = summary.grounded_rate
+            out.last_top1_rate = summary.top1_rate
         return out
 
     # ------------------------------------------------------------------ 内部
-    async def _summarize(self, run_name: str, runs: list[BizEvalRun]) -> EvalRunOut:
-        cases = {c.id: c for c in await self.repo.cases_by_ids([r.case_id for r in runs])}
+    async def _summarize(
+        self,
+        run_name: str,
+        runs: list[BizEvalRun],
+        *,
+        cases: dict[int, BizEvalCase] | None = None,
+    ) -> EvalRunOut:
+        if cases is None:
+            cases = {c.id: c for c in await self.repo.cases_by_ids([r.case_id for r in runs])}
         items: list[EvalRunItemOut] = []
         passed = 0
         inside_total = inside_grounded = 0
         outside_total = outside_passed = 0
+        top1_total = top1_hit = 0
 
         for r in runs:
             case = cases.get(r.case_id)
@@ -274,6 +424,9 @@ class EvalService:
             if case.min_chunks > 0:
                 inside_total += 1
                 inside_grounded += 1 if r.grounded else 0
+                if case.expected_doc:  # 只有填了预期文档的用例才进首位命中统计
+                    top1_total += 1
+                    top1_hit += 1 if r.top1_hit else 0
             else:
                 outside_total += 1
                 outside_passed += 1 if ok else 0
@@ -288,6 +441,7 @@ class EvalService:
                     min_docs=case.min_docs,
                     hit_chunks=r.hit_chunks,
                     hit_docs=r.hit_docs,
+                    top1_hit=bool(r.top1_hit),
                     passed=ok,
                     insufficient=bool(r.insufficient),
                     grounded=bool(r.grounded),
@@ -311,6 +465,7 @@ class EvalService:
             hit_rate=round(passed / total, 4) if total else 0.0,
             grounded_rate=round(inside_grounded / inside_total, 4) if inside_total else 0.0,
             no_answer_rate=round(outside_passed / outside_total, 4) if outside_total else 0.0,
+            top1_rate=round(top1_hit / top1_total, 4) if top1_total else 0.0,
             top_k=(first.top_k if first and first.top_k else settings.rag_top_k),
             min_score=(
                 float(first.min_score)
@@ -318,6 +473,8 @@ class EvalService:
                 else settings.rag_min_score
             ),
             model=next((r.model for r in runs if r.model), None),
+            retrieval_mode=first.retrieval_mode if first else None,
+            expand_query=bool(first.expand_query) if first else False,
             items=items,
         )
 
@@ -340,6 +497,7 @@ class EvalService:
             id=case.id,
             question=case.question,
             expected_hit=case.expected_hit,
+            expected_doc=case.expected_doc,
             min_chunks=case.min_chunks,
             min_docs=case.min_docs,
             category=case.category,

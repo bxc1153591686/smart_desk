@@ -31,10 +31,16 @@ class TestIsInsufficient:
     def test_above_threshold(self):
         assert pipeline.is_insufficient([_hit(1, 0.63)]) is False
 
-    def test_only_top1_matters(self):
-        # 第二条分数再高也救不回来：判据是"最好的那条够不够"，不是平均
+    def test_best_hit_decides_not_average(self):
+        # 判据是"最好的那条够不够"，不是平均：一条 0.9 撑得住，一条 0.3 拉不垮
+        assert pipeline.is_insufficient([_hit(1, 0.90), _hit(2, 0.30)]) is False
+        assert pipeline.is_insufficient([_hit(1, 0.40), _hit(2, 0.30)], min_score=0.52) is True
+
+    def test_order_does_not_matter(self):
+        # 混合检索/重排会改排序：判断"有没有资料"不能因为排序变化而翻转。
+        # 历史实现看 hits[0]，重排把低余弦片段排到第一时就会误判成"资料不足"。
         hits = [_hit(1, 0.40), _hit(2, 0.90)]
-        assert pipeline.is_insufficient(hits) is True
+        assert pipeline.is_insufficient(hits) is False
 
 
 class TestParseCitations:

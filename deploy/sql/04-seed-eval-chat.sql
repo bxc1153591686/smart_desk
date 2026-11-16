@@ -108,7 +108,29 @@ SELECT '食堂中午几点开饭，在几号楼？',
 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM biz_eval_case WHERE question = '食堂中午几点开饭，在几号楼？');
 
 -- -----------------------------------------------------------------------------
+-- 3) 补充预期首位文档（阶段二新增字段）
+--
+-- 命中率在这套语料上必然饱和（全过），所以另存一个"排序第一应该来自哪篇文档"，
+-- 用首位命中率衡量排序质量。资料外用例不填——它们本来就不该命中任何文档。
+-- 用 UPDATE 而不是写进上面的 INSERT：老库里已经有这些用例，改 INSERT 不会回填。
+-- -----------------------------------------------------------------------------
+UPDATE biz_eval_case SET expected_doc = '电脑终端与外设故障处理手册'
+ WHERE question IN ('办公电脑蓝屏（BSOD）时应该按什么顺序排查？',
+                    '笔记本外接显示器黑屏，用什么快捷键切换显示模式？',
+                    '电脑一开机就蓝屏重启，咋整？');
+UPDATE biz_eval_case SET expected_doc = '网络与VPN故障处理指引'
+ WHERE question IN ('共享盘 Z 盘映射丢失后怎么重新映射？',
+                    'VPN 客户端一直停在"正在连接"，怎么排查？',
+                    '在家连不上公司内网，客户端一直转圈');
+UPDATE biz_eval_case SET expected_doc = '账号权限与办公系统登录规范'
+ WHERE question = '一线坐席能不能直接给总监重置账号密码？';
+UPDATE biz_eval_case SET expected_doc = '打印服务与打印机故障处理手册'
+ WHERE question = '网络打印机显示脱机，队列里的任务一直打不出来，怎么处理？';
+
+-- -----------------------------------------------------------------------------
 -- 自检：应输出 10 条用例、2 条模型、资料外 2 条
 -- -----------------------------------------------------------------------------
-SELECT COUNT(*) AS cases, SUM(min_chunks = 0) AS outside_cases FROM biz_eval_case WHERE is_deleted = 0;
+SELECT COUNT(*) AS cases, SUM(min_chunks = 0) AS outside_cases,
+       SUM(expected_doc IS NOT NULL) AS with_top1_doc
+  FROM biz_eval_case WHERE is_deleted = 0;
 SELECT COUNT(*) AS models FROM ai_model_config WHERE is_deleted = 0;

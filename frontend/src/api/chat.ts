@@ -53,10 +53,17 @@ export interface ChatAskResult {
   hits: KbSearchHit[]
   insufficient: boolean
   grounded: boolean
+  /** 本次实际使用的检索方式：vector / hybrid / hybrid_rerank */
+  retrieval_mode: string
+  /** 多轮追问改写出的独立问句；null 表示未改写或改写失败 */
+  rewritten_query: string | null
+  queries: string[]
   note: string | null
   took_ms: number
   model: string | null
 }
+
+export type RetrievalMode = 'vector' | 'hybrid' | 'hybrid_rerank'
 
 export interface ChatModel {
   model_name: string
@@ -81,7 +88,14 @@ export const chatApi = {
     request<ChatHistory>({ url: `/chat/sessions/${id}/messages`, params }),
 
   /** 检索 + 生成一次要 5~20 秒，默认 15s 会把正常回答误判成超时 */
-  ask: (data: { question: string; session_id?: number | null; model?: string; top_k?: number }) =>
+  ask: (data: {
+    question: string
+    session_id?: number | null
+    model?: string
+    top_k?: number
+    retrieval_mode?: RetrievalMode
+    rewrite?: boolean
+  }) =>
     request<ChatAskResult>({ url: '/chat/ask', method: 'post', data, timeout: 180000 }),
 
   models: () => request<ChatModel[]>({ url: '/chat/models' }),

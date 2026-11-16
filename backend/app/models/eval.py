@@ -33,6 +33,10 @@ class BizEvalCase(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
     min_docs: Mapped[int] = mapped_column(
         SmallInteger, default=1, server_default="1", comment="最低来源资料数"
     )
+    expected_doc: Mapped[str | None] = mapped_column(
+        String(200),
+        comment="预期首位命中的文档名（子串匹配）：用于「首位命中率」，不填则不参与统计",
+    )
     category: Mapped[str | None] = mapped_column(String(50), comment="主题，便于分类统计命中率")
     enabled: Mapped[int] = mapped_column(
         SmallInteger, default=1, server_default="1", comment="1 启用 0 停用"
@@ -63,11 +67,27 @@ class BizEvalRun(Base, PkMixin, TimestampMixin):
     grounded: Mapped[int] = mapped_column(
         SmallInteger, default=0, server_default="0", comment="1 回答带有效引用且未自称资料不足"
     )
+    top1_hit: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        comment="1 排序第一的片段来自预期文档；衡量排序质量（命中率饱和时才有区分度）",
+    )
     top_k: Mapped[int | None] = mapped_column(
         SmallInteger, comment="本次运行使用的 K：换 K 结果不可比，必须随结果记录"
     )
     min_score: Mapped[float | None] = mapped_column(
         Numeric(4, 2), comment="本次运行使用的相似度阈值"
+    )
+    retrieval_mode: Mapped[str | None] = mapped_column(
+        String(20),
+        comment="本次运行使用的检索方式：vector / hybrid / hybrid_rerank；换方式结果不可比",
+    )
+    expand_query: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        comment="1 本次运行启用了同义扩写（同一用例会多发 1 次改写 + N 次检索）",
     )
     manual_judge: Mapped[str] = mapped_column(
         String(20),

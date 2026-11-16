@@ -8,13 +8,14 @@
 都直接看片段/来源/分数，不必先跑一遍大模型，问题定位快得多。
 """
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 
 from app.core.config import settings
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.response import ApiResponse, PageResult
+from app.rag import rewrite
 from app.schemas.kb import (
     KbChunksOut,
     KbDocumentOut,
@@ -118,8 +119,19 @@ async def search(
     q: Annotated[str, Query(min_length=1, max_length=500, description="检索问题")],
     top_k: Annotated[int, Query(ge=1, le=20)] = 5,
     document_ids: Annotated[list[int] | None, Query(description="限定文档范围，可重复传")] = None,
+    mode: Annotated[
+        Literal["vector", "hybrid", "hybrid_rerank"] | None,
+        Query(description="检索方式；不传用配置默认值"),
+    ] = None,
+    expand: Annotated[bool, Query(description="是否先做同义扩写再检索")] = False,
 ) -> ApiResponse[KbSearchOut]:
-    return ApiResponse.ok(await KbService(db).search(q, top_k, document_ids))
+    extra: list[str] = []
+    if expand:
+        # 扩写失败不阻断检索：返回空列表即只用原问句，note 落到结果里说明
+        extra, _note = await rewrite.expand_queries(q)
+    return ApiResponse.ok(
+        await KbService(db).search(q, top_k, document_ids, mode=mode, extra_queries=extra)
+    )
 
 
 @router.get("/stats", summary="知识库统计（文档/片段/向量数）")

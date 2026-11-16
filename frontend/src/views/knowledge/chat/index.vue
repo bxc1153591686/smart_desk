@@ -26,6 +26,13 @@ const messages = ref<ChatMessage[]>([])
 const models = ref<ChatModel[]>([])
 const model = ref<string>('')
 const topK = ref(5)
+// 检索方式与改写开关：放在页面上而不是写死在后端，是为了让"同一问题换方式再问一次"
+// 成为演示时可以直接做的事——参数对比的说服力来自现场可复现，不来自文档里的结论
+const retrievalMode = ref<'vector' | 'hybrid' | 'hybrid_rerank'>('hybrid_rerank')
+const rewrite = ref(true)
+// 每次回答的检索信息（方式 + 追问改写结果）：只在本轮渲染，不落库——
+// 它是"这次为什么这么答"的诊断信息，不是对话内容
+const retrievalInfo = ref<Record<number, { mode: string; rewritten: string | null }>>({})
 const draft = ref('')
 const sending = ref(false)
 const loadingHistory = ref(false)
@@ -111,10 +118,16 @@ async function ask(text?: string): Promise<void> {
       session_id: current.value?.id ?? null,
       model: model.value || undefined,
       top_k: topK.value,
+      retrieval_mode: retrievalMode.value,
+      rewrite: rewrite.value,
     })
     const idx = messages.value.findIndex((m) => m.id === tempId)
     if (idx >= 0) messages.value.splice(idx, 1, res.question)
     messages.value.push(res.answer)
+    retrievalInfo.value[res.answer.id] = {
+      mode: res.retrieval_mode,
+      rewritten: res.rewritten_query,
+    }
     current.value = res.session
     touchSession(res.session)
   } catch {
@@ -141,6 +154,16 @@ const citeList = ref<Citation[]>([])
 function openCites(list: Citation[] | null): void {
   citeList.value = list ?? []
   citeVisible.value = true
+}
+
+const MODE_LABELS: Record<string, string> = {
+  vector: '纯向量',
+  hybrid: '向量+关键词',
+  hybrid_rerank: '向量+关键词+重排',
+}
+
+function modeLabel(mode: string): string {
+  return MODE_LABELS[mode] ?? mode
 }
 
 function shortDoc(name: string): string {
@@ -211,6 +234,19 @@ onMounted(async () => {
               :value="m.model_name"
             />
           </el-select>
+          <el-tooltip
+            content="检索方式：纯向量看语义，加关键词补型号/错误码，再加重排按相关度重排候选"
+            placement="bottom"
+          >
+            <el-select v-model="retrievalMode" size="small" class="mode-select">
+              <el-option label="混合+重排" value="hybrid_rerank" />
+              <el-option label="向量+关键词" value="hybrid" />
+              <el-option label="纯向量" value="vector" />
+            </el-select>
+          </el-tooltip>
+          <el-tooltip content="追问改写：把「那 Mac 呢」补成可独立检索的问句" placement="bottom">
+            <el-switch v-model="rewrite" size="small" inline-prompt active-text="改写" inactive-text="原文" />
+          </el-tooltip>
           <el-tooltip content="检索片段数：越大覆盖面越广，也越容易带入无关片段" placement="bottom">
             <el-input-number
               v-model="topK"
@@ -248,6 +284,13 @@ onMounted(async () => {
             <div v-if="m.role === 'assistant' && m.result_status === 'need_input'" class="alert">
               资料未覆盖，未作推测性回答
             </div>
+          </div>
+
+          <div v-if="m.role === 'assistant' && retrievalInfo[m.id]" class="retrieval">
+            <span class="retrieval-mode">{{ modeLabel(retrievalInfo[m.id].mode) }}</span>
+            <span v-if="retrievalInfo[m.id].rewritten" class="retrieval-rewrite">
+              追问改写为「{{ retrievalInfo[m.id].rewritten }}」
+            </span>
           </div>
 
           <div v-if="m.note" class="note">{{ m.note }}</div>
@@ -443,6 +486,10 @@ onMounted(async () => {
   width: 176px;
 }
 
+.mode-select {
+  width: 128px;
+}
+
 .topk-input {
   width: 104px;
 }
@@ -573,6 +620,29 @@ onMounted(async () => {
   background: #fff7e8;
   color: #a8681a;
   font-size: 12px;
+}
+
+.retrieval {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--sd-text-sub);
+}
+
+.retrieval-mode {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--sd-fill-2, #f2f4f7);
+  white-space: nowrap;
+}
+
+.retrieval-rewrite {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .note {

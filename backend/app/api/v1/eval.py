@@ -13,8 +13,10 @@ from app.core.response import ApiResponse, PageResult
 from app.schemas.eval import (
     EvalCaseIn,
     EvalCaseOut,
+    EvalCompareOut,
     EvalJudgeIn,
     EvalRunIn,
+    EvalRunInfoOut,
     EvalRunOut,
     EvalStatsOut,
 )
@@ -86,6 +88,27 @@ async def run_detail(
     db: DbSession, _: CanRun, run_name: Annotated[str, Path(max_length=64)]
 ) -> ApiResponse[EvalRunOut]:
     return ApiResponse.ok(await EvalService(db).run_detail(run_name))
+
+
+@router.get("/runs", summary="最近运行批次（含本次参数，用于挑选对比）")
+async def list_runs(
+    db: DbSession,
+    _: CanRun,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> ApiResponse[list[EvalRunInfoOut]]:
+    # /runs 必须写在 /runs/{run_name} 之前？不必——两者路径不同，/runs 不会被吞。
+    # 但 /agents 那套的教训是：静态路径一旦被写成 /{id}/xxx 的形式就会被动态段吃掉，
+    # 这里保持"先注册 /runs，再注册带参数的具体动作"的顺序，避免以后加 /runs/{x} 时踩坑。
+    return ApiResponse.ok(await EvalService(db).list_runs(limit))
+
+
+@router.get("/compare", summary="多批运行逐条对比（换参数后哪条变好/变坏）")
+async def compare(
+    db: DbSession,
+    _: CanRun,
+    names: Annotated[list[str], Query(min_length=1, description="运行名称，至少两个")],
+) -> ApiResponse[EvalCompareOut]:
+    return ApiResponse.ok(await EvalService(db).compare(names))
 
 
 @router.post("/runs/{run_id}/judge", summary="人工判定单条结果")

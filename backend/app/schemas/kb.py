@@ -1,6 +1,7 @@
 """知识库出入参。"""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,10 @@ class KbSearchIn(BaseModel):
     query: str = Field(min_length=1, max_length=500, description="检索问题")
     top_k: int = Field(default=5, ge=1, le=20, description="返回片段数")
     document_ids: list[int] | None = Field(default=None, description="限定文档范围；空表示全库")
+    mode: Literal["vector", "hybrid", "hybrid_rerank"] | None = Field(
+        default=None, description="检索方式；不传用配置默认值"
+    )
+    expand: bool = Field(default=False, description="是否先做同义扩写再检索（多花一次小模型调用）")
 
 
 class KbSearchHit(BaseModel):
@@ -54,15 +59,23 @@ class KbSearchHit(BaseModel):
     score: float = Field(description="余弦相似度，越大越相近；not 概率")
     content: str
     citation: str = Field(description="引用标识，如「打印机维护手册.pdf 第3页 #12」")
+    # 下面四个字段是混合检索的可解释性：为什么这条排在前面，页面上能看出来
+    bm25_score: float | None = Field(default=None, description="BM25 关键词分，仅本查询内可比")
+    rank_score: float = Field(default=0, description="融合（RRF）或重排分，仅用于排序")
+    rerank_score: float | None = Field(default=None, description="重排相关性分")
+    matched_by: list[str] = Field(default_factory=list, description="命中来源：vector / bm25")
 
 
 class KbSearchOut(BaseModel):
     query: str
     top_k: int
+    mode: str = Field(default="vector", description="本次实际使用的检索方式")
+    queries: list[str] = Field(default_factory=list, description="实际参与检索的问句（含改写）")
     hits: list[KbSearchHit] = Field(default_factory=list)
     took_ms: int = 0
     embedding: str = Field(description="本次使用的向量模型，换模型结论不可比")
-    note: str | None = Field(default=None, description="无结果时的说明，与调用失败区分")
+    rerank: str | None = Field(default=None, description="重排模型；None 表示未重排")
+    note: str | None = Field(default=None, description="无结果或降级时的说明，与调用失败区分")
 
 
 class KbReindexIn(BaseModel):

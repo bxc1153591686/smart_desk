@@ -28,7 +28,7 @@ from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.chat import AiChatMessage, AiChatSession, AiExecRecord
 from app.models.model_config import AiModelConfig
-from app.rag import pipeline
+from app.rag import pipeline, rewrite
 from app.rag.llm import LlmMessage
 from app.repositories.chat_repo import ChatRepository
 from app.schemas.chat import (
@@ -140,7 +140,23 @@ class ChatService:
         await self.db.flush()
 
         top_k = data.top_k or settings.rag_top_k
-        search = await KbService(self.db).search(question, top_k, None)
+
+        # 多轮追问先消解指代：检索用改写后的独立问句，生成仍用原问句 + 历史。
+        # 改写失败只降级（extra 为空），不能因此答不出——见 rag/rewrite 的约束。
+        extra: list[str] = []
+        rewritten: str | None = None
+        rewrite_note: str | None = None
+        if data.rewrite is not False and history:
+            outcome = await rewrite.rewrite_followup(question, history, model=data.model)
+            if outcome.applied:
+                rewritten = outcome.text
+                extra = [rewritten]
+            else:
+                rewrite_note = outcome.note
+
+        search = await KbService(self.db).search(
+            question, top_k, None, mode=data.retrieval_mode, extra_queries=extra
+        )
         rag = await pipeline.answer(question, search.hits, history=history, model=data.model)
 
         a_msg = AiChatMessage(
@@ -165,8 +181,8 @@ class ChatService:
             query=question[:500],
             cost_ms=int((time.perf_counter() - started) * 1000),
             tool_calls=0,
-            # 检索 + 生成两步：步数如实记，别为了好看写 1
-            steps=1 if rag.insufficient else 2,
+            # 检索 + 生成两步：步数如实记，别为了好看写 1；有改写则多一步
+            steps=(1 if rag.insufficient else 2) + (1 if rewritten else 0),
             result_status=status,
             error_msg=rag.note,
             create_at=datetime.now(),
@@ -185,9 +201,8 @@ class ChatService:
         await self.db.commit()
         await self.db.refresh(session)
 
-        note = rag.note
-        if not search.hits and not note:
-            note = search.note
+        # 提示按"影响回答的先后"排：改写降级 → 生成侧的引用问题 → 检索侧的口径说明
+        note = "；".join(x for x in (rewrite_note, rag.note, search.note) if x) or None
 
         return ChatAskOut(
             session=self._session_out(session),
@@ -196,6 +211,9 @@ class ChatService:
             hits=[h.model_dump() for h in search.hits],
             insufficient=rag.insufficient,
             grounded=rag.grounded,
+            retrieval_mode=search.mode,
+            rewritten_query=rewritten,
+            queries=search.queries,
             note=note,
             took_ms=int((time.perf_counter() - started) * 1000),
             model=session.model,

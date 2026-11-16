@@ -7,7 +7,9 @@ import {
   evalApi,
   type EvalCase,
   type EvalCasePayload,
+  type EvalCompare,
   type EvalRun,
+  type EvalRunInfo,
   type EvalRunItem,
   type EvalStats,
 } from '@/api/eval'
@@ -50,12 +52,19 @@ async function refreshStats(): Promise<void> {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), refreshStats()])
+  await Promise.all([load(), refreshStats(), loadRuns()])
 })
 
 // ---------------- 运行 ----------------
 const runName = ref('')
 const running = ref(false)
+// 本次运行参数：换 K / 阈值 / 检索方式的结果不可比，所以参数跟着结果一起落库
+const params = reactive({
+  retrieval_mode: 'hybrid_rerank' as 'vector' | 'hybrid' | 'hybrid_rerank',
+  top_k: 5,
+  min_score: 0.52,
+  expand_query: false,
+})
 const selected = ref<EvalCase[]>([])
 const resultVisible = ref(false)
 const runResult = ref<EvalRun | null>(null)
@@ -82,16 +91,73 @@ async function doRun(all: boolean): Promise<void> {
     const res = await evalApi.run({
       run_name: name,
       case_ids: all ? undefined : selected.value.map((c) => c.id),
+      retrieval_mode: params.retrieval_mode,
+      top_k: params.top_k,
+      min_score: params.min_score,
+      expand_query: params.expand_query,
     })
     runResult.value = res
     resultVisible.value = true
     ElMessage.success(
       `已完成 ${res.total} 条，Top-${res.top_k} 命中率 ${(res.hit_rate * 100).toFixed(0)}%`,
     )
-    await Promise.all([load(), refreshStats()])
+    await Promise.all([load(), refreshStats(), loadRuns()])
   } finally {
     running.value = false
   }
+}
+
+// ---------------- 运行记录与参数对比 ----------------
+const runs = ref<EvalRunInfo[]>([])
+const pickedRuns = ref<EvalRunInfo[]>([])
+const compareVisible = ref(false)
+const comparing = ref(false)
+const compare = ref<EvalCompare | null>(null)
+
+const MODE_LABELS: Record<string, string> = {
+  vector: '纯向量',
+  hybrid: '向量+关键词',
+  hybrid_rerank: '向量+关键词+重排',
+}
+
+function modeLabel(mode: string | null): string {
+  return mode ? (MODE_LABELS[mode] ?? mode) : '—'
+}
+
+async function loadRuns(): Promise<void> {
+  runs.value = await evalApi.runs(20)
+}
+
+function onRunSelection(list: EvalRunInfo[]): void {
+  // 只对比两批：三列以上在 880px 抽屉里挤成一团，反而看不清差异
+  pickedRuns.value = list.slice(-2)
+}
+
+async function openCompare(): Promise<void> {
+  if (pickedRuns.value.length !== 2) {
+    ElMessage.warning('请勾选两次运行（同一批用例换参数各跑一次）再对比')
+    return
+  }
+  comparing.value = true
+  try {
+    compare.value = await evalApi.compare(pickedRuns.value.map((r) => r.run_name))
+    compareVisible.value = true
+  } finally {
+    comparing.value = false
+  }
+}
+
+/** 同一用例在两批里的对比结论：先说通过情况，再说排序质量，最后才是片段数 */
+function verdict(row: EvalCompare['rows'][number]): string {
+  if (row.cells.length < 2) return '仅一批有结果'
+  const [a, b] = row.cells
+  const delta = b.hit_chunks - a.hit_chunks
+  const top1 = (b.top1_hit ? 1 : 0) - (a.top1_hit ? 1 : 0)
+  const pass = (b.passed ? 1 : 0) - (a.passed ? 1 : 0)
+  if (pass !== 0) return pass > 0 ? '由不通过转为通过' : '由通过转为不通过'
+  if (top1 !== 0) return top1 > 0 ? '首位命中改善' : '首位命中退化'
+  if (delta !== 0) return `有效片段 ${delta > 0 ? '+' : ''}${delta}`
+  return '无变化'
 }
 
 // ---------------- 用例编辑 ----------------
@@ -101,6 +167,7 @@ const editing = ref<EvalCase | null>(null)
 const form = reactive<EvalCasePayload>({
   question: '',
   expected_hit: '',
+  expected_doc: '',
   min_chunks: 1,
   min_docs: 1,
   category: '直答',
@@ -112,6 +179,7 @@ function openCreate(): void {
   Object.assign(form, {
     question: '',
     expected_hit: '',
+    expected_doc: '',
     min_chunks: 1,
     min_docs: 1,
     category: '直答',
@@ -125,6 +193,7 @@ function openEdit(row: EvalCase): void {
   Object.assign(form, {
     question: row.question,
     expected_hit: row.expected_hit ?? '',
+    expected_doc: row.expected_doc ?? '',
     min_chunks: row.min_chunks,
     min_docs: row.min_docs,
     category: row.category ?? '直答',
@@ -144,6 +213,7 @@ async function saveCase(): Promise<void> {
       ...form,
       question: form.question.trim(),
       expected_hit: form.expected_hit?.trim() || null,
+      expected_doc: form.expected_doc?.trim() || null,
       min_docs: form.min_chunks > 0 ? form.min_docs : 0,
     }
     if (editing.value) await evalApi.update(editing.value.id, payload)
@@ -186,9 +256,18 @@ const resultSummary = computed(() => {
   if (!r) return null
   return [
     { label: 'Top-K 命中率', value: `${(r.hit_rate * 100).toFixed(0)}%`, sub: `${r.passed}/${r.total} 通过` },
+    {
+      label: '首位命中率',
+      value: r.top1_rate ? `${(r.top1_rate * 100).toFixed(0)}%` : '—',
+      sub: '排序第一是否落在预期文档',
+    },
     { label: '有依据回答比例', value: `${(r.grounded_rate * 100).toFixed(0)}%`, sub: '资料内用例带引用' },
     { label: '无依据处理率', value: `${(r.no_answer_rate * 100).toFixed(0)}%`, sub: '资料外明说没有' },
-    { label: '本次口径', value: `K=${r.top_k}`, sub: `阈值 ${r.min_score} · ${r.model ?? '—'}` },
+    {
+      label: '本次口径',
+      value: `K=${r.top_k}`,
+      sub: `阈值 ${r.min_score} · ${modeLabel(r.retrieval_mode)}${r.expand_query ? ' · 扩写' : ''}`,
+    },
   ]
 })
 
@@ -244,6 +323,42 @@ function pct(v: number): string {
           <el-option label="已停用" :value="0" />
         </el-select>
         <el-button @click="reset()">查询</el-button>
+        <div class="spacer" />
+      </div>
+
+      <div class="sd-toolbar params-bar">
+        <span class="params-label">本次运行参数</span>
+        <el-tooltip
+          content="检索方式：纯向量只看语义；加关键词补型号/错误码；再加重排按问题与片段的相关性重排候选"
+          placement="bottom"
+        >
+          <el-select v-model="params.retrieval_mode" style="width: 150px">
+            <el-option label="混合+重排" value="hybrid_rerank" />
+            <el-option label="向量+关键词" value="hybrid" />
+            <el-option label="纯向量" value="vector" />
+          </el-select>
+        </el-tooltip>
+        <el-tooltip content="返回片段数 K：越大覆盖面越广，噪声也越多" placement="bottom">
+          <el-input-number v-model="params.top_k" :min="1" :max="20" controls-position="right" style="width: 108px" />
+        </el-tooltip>
+        <el-tooltip content="相似度阈值：低于它的片段不计入命中；也决定「资料不足」的判定" placement="bottom">
+          <el-input-number
+            v-model="params.min_score"
+            :min="0"
+            :max="1"
+            :step="0.02"
+            :precision="2"
+            controls-position="right"
+            style="width: 120px"
+          />
+        </el-tooltip>
+        <el-tooltip
+          content="同义扩写：每个问题再生成 2 条不同说法一起检索，改写类用例更吃这个；会多花一次小模型调用"
+          placement="bottom"
+        >
+          <el-switch v-model="params.expand_query" active-text="同义扩写" />
+        </el-tooltip>
+        <span class="params-tip">参数随结果落库，换参数后的批次在下方可按条件对比</span>
         <div class="spacer" />
         <el-input v-model="runName" placeholder="运行名称（留空自动生成）" style="width: 210px" />
         <el-button :disabled="!selected.length" :loading="running" @click="doRun(false)">
@@ -329,6 +444,117 @@ function pct(v: number): string {
       </div>
     </div>
 
+    <!-- 运行记录与参数对比 -->
+    <div class="sd-card panel runs-panel">
+      <div class="sd-toolbar">
+        <span class="panel-title">运行记录</span>
+        <span class="panel-sub">最近 20 批 · 勾选两批对比同一用例换参数后的变化</span>
+        <div class="spacer" />
+        <el-button :disabled="pickedRuns.length !== 2" :loading="comparing" @click="openCompare">
+          对比选中({{ pickedRuns.length }})
+        </el-button>
+        <el-button text @click="loadRuns()">刷新</el-button>
+      </div>
+      <el-table :data="runs" row-key="run_name" class="runs-table" @selection-change="onRunSelection">
+        <el-table-column type="selection" width="44" />
+        <el-table-column prop="run_name" label="运行名称" min-width="170" />
+        <el-table-column label="时间" width="128">
+          <template #default="{ row }">
+            <span class="muted nowrap">{{ formatTime(row.create_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="检索方式" width="150">
+          <template #default="{ row }">
+            <span class="nowrap">{{ modeLabel(row.retrieval_mode) }}{{ row.expand_query ? ' · 扩写' : '' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="口径" width="126">
+          <template #default="{ row }">
+            <span class="nowrap muted">K={{ row.top_k }} / {{ row.min_score }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="命中率" width="88">
+          <template #default="{ row }">
+            <span class="num nowrap">{{ pct(row.hit_rate) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="首位命中" width="96">
+          <template #default="{ row }">
+            <span class="num nowrap">{{ pct(row.top1_rate) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="通过" width="86">
+          <template #default="{ row }">
+            <span class="muted nowrap">{{ row.passed }}/{{ row.total }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="平均耗时" width="96">
+          <template #default="{ row }">
+            <span class="muted nowrap">{{ row.avg_cost_ms ? `${(row.avg_cost_ms / 1000).toFixed(1)}s` : '—' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- 参数对比 -->
+    <el-drawer v-model="compareVisible" title="参数对比 · 同一用例换参数后的变化" size="920px">
+      <template v-if="compare">
+        <div class="compare-head">
+          <div v-for="r in compare.runs" :key="r.run_name" class="compare-col">
+            <div class="compare-name">{{ r.run_name }}</div>
+            <div class="compare-meta">
+              {{ modeLabel(r.retrieval_mode) }}{{ r.expand_query ? ' · 扩写' : '' }} · K={{ r.top_k }} ·
+              阈值 {{ r.min_score }}
+            </div>
+            <div class="compare-metrics">
+              <span>命中率 {{ pct(r.hit_rate) }}</span>
+              <span>首位 {{ pct(r.top1_rate) }}</span>
+              <span>{{ r.passed }}/{{ r.total }}</span>
+            </div>
+          </div>
+        </div>
+        <el-table :data="compare.rows" row-key="case_id" class="compare-table">
+          <el-table-column prop="question" label="用例" min-width="260">
+            <template #default="{ row }">
+              <div class="q">{{ row.question }}</div>
+              <div class="q-expected">{{ row.category }} · 最低 {{ row.min_chunks }} 片段</div>
+            </template>
+          </el-table-column>
+          <el-table-column
+            v-for="(run, idx) in compare.runs"
+            :key="run.run_name"
+            :label="idx === 0 ? 'A · 基准' : 'B · 对比'"
+            width="150"
+          >
+            <template #default="{ row }">
+              <template v-if="row.cells[idx]">
+                <div class="cell-pass">
+                  <el-tag size="small" :type="row.cells[idx].passed ? 'success' : 'danger'">
+                    {{ row.cells[idx].passed ? '通过' : '不通过' }}
+                  </el-tag>
+                  <span v-if="row.min_chunks > 0" class="muted nowrap">
+                    {{ row.cells[idx].hit_chunks }} 片段
+                  </span>
+                </div>
+                <div class="cell-sub">
+                  <span v-if="row.cells[idx].top1_hit" class="top1-on">首位命中</span>
+                  <span v-else-if="row.min_chunks > 0" class="muted">首位未中</span>
+                  <span class="muted">{{ row.cells[idx].cost_ms ? `${(row.cells[idx].cost_ms! / 1000).toFixed(1)}s` : '—' }}</span>
+                </div>
+              </template>
+              <span v-else class="muted">未运行</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="变化" width="140">
+            <template #default="{ row }">
+              <span class="verdict">{{ verdict(row) }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <el-empty v-else description="请选择两批运行" />
+    </el-drawer>
+
     <!-- 运行结果 -->
     <el-drawer v-model="resultVisible" :title="`运行结果 · ${runResult?.run_name ?? ''}`" size="880px">
       <template v-if="runResult">
@@ -383,6 +609,13 @@ function pct(v: number): string {
               <span v-else class="nowrap">{{ row.hit_chunks }} 片段 / {{ row.hit_docs }} 资料</span>
             </template>
           </el-table-column>
+          <el-table-column label="首位" width="76">
+            <template #default="{ row }">
+              <span v-if="row.min_chunks === 0" class="muted">—</span>
+              <span v-else-if="row.top1_hit" class="top1-on">命中</span>
+              <span v-else class="muted">未中</span>
+            </template>
+          </el-table-column>
           <el-table-column label="自动判定" width="96">
             <template #default="{ row }">
               <el-tag size="small" :type="row.passed ? 'success' : 'danger'">
@@ -426,6 +659,13 @@ function pct(v: number): string {
             :rows="3"
             maxlength="1000"
             placeholder="例：《网络与VPN故障处理指引》一、无法访问共享盘：ping → 映射驱动器"
+          />
+        </el-form-item>
+        <el-form-item label="预期排序第一的文档（可选，用于首位命中率）">
+          <el-input
+            v-model="form.expected_doc"
+            maxlength="200"
+            placeholder="例：网络与VPN故障处理指引（填文档名，按子串匹配）"
           />
         </el-form-item>
         <el-form-item label="最低来源要求">
@@ -677,5 +917,96 @@ function pct(v: number): string {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.params-bar {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--sd-border);
+}
+
+.params-label {
+  color: var(--sd-text-sub);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.params-tip {
+  color: var(--sd-text-sub);
+  font-size: 12px;
+}
+
+.panel-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.panel-sub {
+  color: var(--sd-text-sub);
+  font-size: 12px;
+}
+
+.runs-panel {
+  margin-top: var(--sd-gap);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.compare-head {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.compare-col {
+  flex: 1;
+  padding: 10px 12px;
+  background: var(--sd-bg);
+  border-radius: var(--sd-radius);
+}
+
+.compare-name {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.compare-meta {
+  color: var(--sd-text-sub);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.compare-metrics {
+  display: flex;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--sd-text);
+}
+
+.cell-pass {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cell-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.top1-on {
+  color: var(--sd-success, #1f9d55);
+  font-size: 12px;
+}
+
+.verdict {
+  color: var(--sd-text);
+  font-size: 13px;
 }
 </style>

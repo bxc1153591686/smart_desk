@@ -1,6 +1,7 @@
 """问答会话出入参。"""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,12 @@ class ChatAskIn(BaseModel):
     session_id: int | None = Field(default=None, description="不传则新建会话")
     model: str | None = Field(default=None, description="不传用默认模型")
     top_k: int | None = Field(default=None, ge=1, le=10, description="检索片段数，不传用配置值")
+    retrieval_mode: Literal["vector", "hybrid", "hybrid_rerank"] | None = Field(
+        default=None, description="检索方式；不传用配置默认值"
+    )
+    rewrite: bool | None = Field(
+        default=None, description="多轮追问是否改写为独立问句；不传用配置默认值"
+    )
 
 
 class ChatAskOut(BaseModel):
@@ -48,6 +55,11 @@ class ChatAskOut(BaseModel):
     hits: list[dict] = Field(default_factory=list, description="本次检索命中片段，供依据出处展示")
     insufficient: bool = Field(description="资料不足（未调用大模型）")
     grounded: bool = Field(description="回答带有效引用且未自称资料不足")
+    retrieval_mode: str = Field(default="vector", description="本次实际使用的检索方式")
+    rewritten_query: str | None = Field(
+        default=None, description="多轮追问改写出的独立问句；None 表示未改写/改写失败"
+    )
+    queries: list[str] = Field(default_factory=list, description="实际参与检索的问句")
     note: str | None = None
     took_ms: int = 0
     model: str | None = None

@@ -94,15 +94,18 @@ class RagAnswer:
 
 
 def is_insufficient(hits: list[KbSearchHit], min_score: float | None = None) -> bool:
-    """资料是否不足以回答：无命中，或 Top-1 低于阈值。
+    """资料是否不足以回答：无命中，或候选里最高的余弦低于阈值。
 
-    只看 Top-1 而不是平均值：一条高相关片段就足以支撑回答，
-    均值会被若干凑数片段拉低，反而把"其实能答"的问题判成资料不足。
+    看"最高的那条"而不是"第一条"：混合检索/重排会改排序，重排模型完全可能把一条
+    余弦 0.55 的片段排到余弦 0.42 的片段后面（它看的是问题与片段的交互，不是纯语义距离）。
+    如果只比 `hits[0].score`，"其实有资料"就会被判成"资料不足"——而阈值本身是余弦口径，
+    就该拿候选里最好的余弦去比。向量模式下两者完全等价（已按余弦降序），所以历史
+    评估结论不受影响。
     """
     if not hits:
         return True
     threshold = settings.rag_min_score if min_score is None else min_score
-    return hits[0].score < threshold
+    return max(h.score for h in hits) < threshold
 
 
 def insufficient_answer(hits: list[KbSearchHit], min_score: float | None = None) -> RagAnswer:
@@ -112,7 +115,7 @@ def insufficient_answer(hits: list[KbSearchHit], min_score: float | None = None)
     评估与联调时能一眼看出是"没检索到"还是"检索到了但分数不够"。
     """
     threshold = settings.rag_min_score if min_score is None else min_score
-    top = f"{hits[0].score:.2f}" if hits else "无命中"
+    top = f"{max(h.score for h in hits):.2f}" if hits else "无命中"
     return RagAnswer(
         answer=(
             "现有资料未覆盖这个问题，我不能凭猜测回答。"
@@ -211,10 +214,11 @@ async def answer(
     *,
     history: list[LlmMessage] | None = None,
     model: str | None = None,
+    min_score: float | None = None,
 ) -> RagAnswer:
     """走完生成段：资料不足直接短路；否则组装提示词、调用模型、解析引用。"""
-    if is_insufficient(hits):
-        return insufficient_answer(hits)
+    if is_insufficient(hits, min_score):
+        return insufficient_answer(hits, min_score)
 
     started = time.perf_counter()
     llm = get_llm()
