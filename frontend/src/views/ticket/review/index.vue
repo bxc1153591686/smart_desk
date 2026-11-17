@@ -24,6 +24,7 @@ const ACTION_LABEL: Record<string, string> = {
   start: '开始处理',
   reply: '回复',
   submit_review: '提交复核',
+  redirect: '错分退回',
   effectiveness: '有效性回填',
   batch_merge: '并入批次',
   close: '关闭',
@@ -140,6 +141,66 @@ async function doSubmitReview(row: TicketItem): Promise<void> {
   await load()
 }
 
+// ---------------- 错分退回 ----------------
+const GROUPS = [
+  { code: 'desk', name: '桌面终端' },
+  { code: 'network', name: '网络通信' },
+  { code: 'app', name: '应用系统' },
+  { code: 'account', name: '账号权限' },
+  { code: 'hardware', name: '硬件设备' },
+]
+
+const redirectVisible = ref(false)
+const redirectSubmitting = ref(false)
+const redirectRow = ref<TicketItem | null>(null)
+const redirectForm = reactive({ reason: '', suggest_group_code: '', suggest_assignee_id: undefined as number | undefined })
+const suggestAssignees = ref<{ id: number; name: string }[]>([])
+
+function openRedirect(row: TicketItem): void {
+  redirectRow.value = row
+  redirectForm.reason = ''
+  // 默认建议换组：选一个不同于当前组的；本组错人则不换组
+  redirectForm.suggest_group_code = row.group_code === 'desk' ? 'network' : 'desk'
+  redirectForm.suggest_assignee_id = undefined
+  void loadSuggestAssignees()
+  redirectVisible.value = true
+}
+
+async function loadSuggestAssignees(): Promise<void> {
+  const code = redirectForm.suggest_group_code
+  if (!code) {
+    suggestAssignees.value = []
+    return
+  }
+  try {
+    const list = await ticketApi.assignees('secondline', code)
+    suggestAssignees.value = list.map((a) => ({ id: a.id, name: a.name }))
+  } catch {
+    suggestAssignees.value = []
+  }
+}
+
+async function doRedirect(): Promise<void> {
+  if (!redirectRow.value) return
+  if (!redirectForm.reason.trim()) {
+    ElMessage.warning('请填写错分原因（用于 badcase 分类）')
+    return
+  }
+  redirectSubmitting.value = true
+  try {
+    await ticketApi.redirect(redirectRow.value.id, {
+      reason: redirectForm.reason.trim(),
+      suggest_group_code: redirectForm.suggest_group_code || undefined,
+      suggest_assignee_id: redirectForm.suggest_assignee_id,
+    })
+    ElMessage.success('已退回待分派池，一线会在队列看到红标并重新处理')
+    redirectVisible.value = false
+    await load()
+  } finally {
+    redirectSubmitting.value = false
+  }
+}
+
 // ---------------- 详情 ----------------
 const detailVisible = ref(false)
 const eventDetail = ref<TicketDetail | null>(null)
@@ -220,7 +281,7 @@ async function openDetail(row: TicketItem): Promise<void> {
         <el-table-column label="创建 / 提交时间" width="150">
           <template #default="{ row }">{{ formatTime(row.create_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="row.status === 'assigned' || row.status === 'processing'"
@@ -229,6 +290,14 @@ async function openDetail(row: TicketItem): Promise<void> {
               @click="openHandle(row)"
             >
               回复
+            </el-button>
+            <el-button
+              v-if="row.status === 'assigned' && row.is_permission === 0"
+              link
+              type="danger"
+              @click="openRedirect(row)"
+            >
+              错分退回
             </el-button>
             <el-button v-if="row.status === 'replied'" link type="warning" @click="doSubmitReview(row)">
               提交复核
@@ -334,6 +403,57 @@ async function openDetail(row: TicketItem): Promise<void> {
       <template #footer>
         <el-button @click="handleVisible = false">取消</el-button>
         <el-button type="primary" :loading="handleSubmitting" @click="doReply">提交回复</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 错分退回 -->
+    <el-dialog v-model="redirectVisible" title="错分退回" width="560px" destroy-on-close>
+      <div v-if="redirectRow" class="handle-head">
+        <div class="muted">{{ redirectRow.ticket_no }} · {{ redirectRow.group_name }}</div>
+        <div class="handle-title">{{ redirectRow.title }}</div>
+      </div>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="确认这张单派错了？退回后回到一线「待分派」队列并打红标，由一线重新分派。权限类工单不可退回。"
+        class="tip"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="错分原因" required>
+          <el-input
+            v-model="redirectForm.reason"
+            type="textarea"
+            :rows="3"
+            maxlength="500"
+            show-word-limit
+            placeholder="例：这是打印机驱动问题，应归桌面组，误派到网络组"
+          />
+        </el-form-item>
+        <el-form-item label="建议专业组">
+          <el-select
+            v-model="redirectForm.suggest_group_code"
+            placeholder="请选择"
+            style="width: 100%"
+            @change="loadSuggestAssignees"
+          >
+            <el-option v-for="g in GROUPS" :key="g.code" :label="g.name" :value="g.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="建议处理人">
+          <el-select
+            v-model="redirectForm.suggest_assignee_id"
+            placeholder="可留空，由一线决定"
+            clearable
+            style="width: 100%"
+          >
+            <el-option v-for="a in suggestAssignees" :key="a.id" :label="a.name" :value="a.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="redirectVisible = false">取消</el-button>
+        <el-button type="danger" :loading="redirectSubmitting" @click="doRedirect">确认退回</el-button>
       </template>
     </el-dialog>
 

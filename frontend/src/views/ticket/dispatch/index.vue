@@ -34,6 +34,7 @@ const ACTION_LABEL: Record<string, string> = {
   start: '开始处理',
   reply: '回复',
   submit_review: '提交复核',
+  redirect: '错分退回',
   effectiveness: '有效性回填',
   batch_merge: '并入批次',
   close: '关闭',
@@ -49,6 +50,7 @@ const filters = reactive({
   group_code: undefined as string | undefined,
   keyword: '',
   is_permission: undefined as number | undefined,
+  redirected: undefined as number | undefined,
 })
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<TicketItem>((p, size) =>
@@ -59,6 +61,7 @@ const { page, pageSize, total, rows, loading, load, reset } = usePagination<Tick
     group_code: filters.group_code,
     keyword: filters.keyword || undefined,
     is_permission: filters.is_permission,
+    redirected: filters.redirected,
   }),
 )
 
@@ -86,6 +89,7 @@ function resetFilters(): void {
   filters.group_code = undefined
   filters.keyword = ''
   filters.is_permission = undefined
+  filters.redirected = undefined
   reset()
 }
 
@@ -98,9 +102,22 @@ const targetAssignee = ref<number | undefined>(undefined)
 const adoptNote = ref('')
 const adopting = ref(false)
 
-const availableAssignees = computed(() =>
-  recommendation.value?.is_permission ? secondLineOnly.value : assignees.value,
-)
+// 二线按工单专业组过滤：让"一类一专家"落到实处，减少派错人。
+// 权限类单只允许二线；普通单保留全部角色可选（一线/主管也可处理）。
+const recommendGroup = computed(() => recommendation.value?.group_code ?? current.value?.group_code)
+const availableAssignees = computed(() => {
+  if (recommendation.value?.is_permission) {
+    return secondLineOnly.value.filter(
+      (a) => !a.expert_group || a.expert_group === recommendGroup.value,
+    )
+  }
+  return assignees.value.filter(
+    (a) =>
+      a.role_code !== 'secondline' ||
+      !a.expert_group ||
+      a.expert_group === recommendGroup.value,
+  )
+})
 
 async function openRecommend(row: TicketItem): Promise<void> {
   current.value = row
@@ -112,9 +129,10 @@ async function openRecommend(row: TicketItem): Promise<void> {
   try {
     const result = await ticketApi.recommend(row.id)
     recommendation.value = result
-    // 权限类单预选二线：一线点不下去，主管也要少点一次
-    if (result.is_permission && secondLineOnly.value.length === 1) {
-      targetAssignee.value = secondLineOnly.value[0].id
+    // 权限类单预选本组二线：一线点不下去，主管也要少点一次
+    const groupSecondLine = availableAssignees.value.filter((a) => a.role_code === 'secondline')
+    if (result.is_permission && groupSecondLine.length === 1) {
+      targetAssignee.value = groupSecondLine[0].id
     }
     await Promise.all([load(), refreshAll()])
   } finally {
@@ -481,6 +499,10 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
           <el-option label="权限类" :value="1" />
           <el-option label="普通类" :value="0" />
         </el-select>
+        <el-select v-model="filters.redirected" placeholder="全部来源" clearable style="width: 140px">
+          <el-option label="只看错分退回" :value="1" />
+          <el-option label="排除错分退回" :value="0" />
+        </el-select>
         <el-input v-model="filters.keyword" placeholder="标题 / 工单号" clearable style="width: 200px" @keyup.enter="reset" />
         <el-button type="primary" @click="reset">查询</el-button>
         <el-button @click="resetFilters">重置</el-button>
@@ -505,7 +527,20 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
 
       <el-table v-loading="loading" :data="rows" border stripe>
         <el-table-column prop="ticket_no" label="工单号" width="160" />
-        <el-table-column prop="title" label="标题" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="title" label="标题" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">
+            <el-tag
+              v-if="row.is_redirected === 1"
+              type="danger"
+              size="small"
+              effect="dark"
+              class="redirect-tag"
+            >
+              错分退回
+            </el-tag>
+            <span>{{ row.title }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="group_name" label="专业组" width="110" />
         <el-table-column label="类型" width="90">
           <template #default="{ row }">
@@ -948,6 +983,10 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
 
 .tip {
   margin-bottom: 12px;
+}
+
+.redirect-tag {
+  margin-right: 6px;
 }
 
 .muted {

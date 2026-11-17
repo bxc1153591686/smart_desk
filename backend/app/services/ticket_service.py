@@ -33,6 +33,7 @@ from app.schemas.ticket import (
     CandidateOut,
     EffectivenessIn,
     RecommendOut,
+    RedirectIn,
     ReplyIn,
     TicketBrief,
     TicketCreateIn,
@@ -91,6 +92,7 @@ class TicketService:
             group_name=groups.get(t.group_code, GROUP_LABEL.get(t.group_code, t.group_code)),
             status=t.status,
             is_permission=t.is_permission,
+            is_redirected=t.is_redirected,
             batch_id=t.batch_id,
             assignee_id=t.assignee_id,
             assignee_name=mask_name(names.get(t.assignee_id)) if t.assignee_id else None,
@@ -138,9 +140,11 @@ class TicketService:
             reviewing=await self.repo.count_by_status("reviewing"),
         )
 
-    async def assignees(self, role_code: str | None) -> list[AssigneeOut]:
+    async def assignees(
+        self, role_code: str | None, group_code: str | None = None
+    ) -> list[AssigneeOut]:
         codes = [role_code] if role_code else [SECOND_LINE_ROLE, "supervisor", FRONTLINE_ROLE]
-        rows = await self.repo.list_assignees(codes)
+        rows = await self.repo.list_assignees(codes, group_code=group_code)
         # 姓名脱敏：分派台只需要区分"派给谁"，不需要看到完整姓名
         return [
             AssigneeOut(
@@ -148,6 +152,7 @@ class TicketService:
                 name=mask_name(u.name) or u.username,
                 role_code=r.code,
                 role_name=r.name,
+                expert_group=u.expert_group,
             )
             for u, r in rows
         ]
@@ -472,6 +477,65 @@ class TicketService:
         await self.db.commit()
         groups = await self._group_map()
         names = {**await self._names([ticket]), assignee.id: assignee.name}
+        return self._to_out(ticket, groups, names)
+
+    async def redirect(
+        self, ticket_id: int, data: RedirectIn, user: CurrentUser, ip: str | None
+    ) -> TicketOut:
+        """二线错分回退：把误派给自己的普通单退回待分派池。
+
+        约束（红线与进度保护）：
+        - 只允许 assigned 状态：已开始处理的单不退回，避免丢失进度与回复；
+        - 权限类单禁止退回：权限类必须二线处理，不能退回一线；
+        - 只能退指派给自己的单（_guard_assignee），主管/管理员全局放行。
+
+        退回后状态回到 pending、清空处理人、打 is_redirected=1：
+        一线在待分派队列能看到红标并重新分派，实现红线"一键改回"。
+        """
+        ticket = await self._require(ticket_id)
+        self._guard(ticket, {"assigned"}, "错分退回")
+        self._guard_assignee(ticket, user, "错分退回")
+        if ticket.is_permission == 1:
+            raise BizException(
+                ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                "权限类工单必须二线处理，不能退回一线",
+            )
+
+        if data.suggest_group_code:
+            await self._ensure_group(data.suggest_group_code)
+
+        from_status = ticket.status
+        ticket.status = "pending"
+        ticket.assignee_id = None
+        ticket.is_redirected = 1
+        self.repo.add_event(
+            BizTicketEvent(
+                ticket_id=ticket.id,
+                action="redirect",
+                operator_id=user.id,
+                operator_name=self._raw_name(user),
+                summary=f"错分退回：{data.reason}",
+                payload={
+                    "from": from_status,
+                    "to": "pending",
+                    "reason": data.reason,
+                    "suggest_group_code": data.suggest_group_code,
+                    "suggest_assignee_id": data.suggest_assignee_id,
+                },
+            )
+        )
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="redirect",
+            target=f"ticket:{ticket.ticket_no}",
+            detail={"reason": data.reason, "group": data.suggest_group_code},
+            ip=ip,
+        )
+        await self.db.commit()
+        groups = await self._group_map()
+        names = await self._names([ticket])
         return self._to_out(ticket, groups, names)
 
     async def start(self, ticket_id: int, user: CurrentUser, ip: str | None) -> TicketOut:

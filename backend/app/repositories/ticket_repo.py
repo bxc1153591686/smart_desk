@@ -38,10 +38,13 @@ class TicketRepository:
         campus: str | None = None,
         batch_id: int | None = None,
         assignee_id: int | None = None,
+        redirected: int | None = None,
     ) -> tuple[list[BizTicket], int]:
         conds = [BizTicket.is_deleted == 0]
         if status:
             conds.append(BizTicket.status == status)
+        if redirected is not None:
+            conds.append(BizTicket.is_redirected == redirected)
         if assignee_id is not None:
             conds.append(BizTicket.assignee_id == assignee_id)
         if group_code:
@@ -72,8 +75,12 @@ class TicketRepository:
             await self.db.execute(
                 _alive()
                 .where(*conds)
-                # 分派台先看旧单：积压越久越该先处理
-                .order_by(BizTicket.create_at.asc(), BizTicket.id.asc())
+                # 错分退回单优先（红标置顶），其余按旧单优先：积压越久越该先处理
+                .order_by(
+                    BizTicket.is_redirected.desc(),
+                    BizTicket.create_at.asc(),
+                    BizTicket.id.asc(),
+                )
                 .offset(offset)
                 .limit(limit)
             )
@@ -261,16 +268,25 @@ class TicketRepository:
             if status == "closed":
                 ticket.closed_at = datetime.now()
 
-    async def list_assignees(self, role_codes: list[str]) -> list[tuple[SysUser, SysRole]]:
-        """可指派人员：分派台要选处理人，但不该为了这个给一线开 system:user 权限。"""
+    async def list_assignees(
+        self, role_codes: list[str], group_code: str | None = None
+    ) -> list[tuple[SysUser, SysRole]]:
+        """可指派人员：分派台要选处理人，但不该为了这个给一线开 system:user 权限。
+
+        group_code 传入时按 expert_group 过滤：分派台选二线只显示对应专业组的人，
+        保证"一类一个专家"，从源头减少指派错人。
+        """
+        conds = [
+            SysUser.is_deleted == 0,
+            SysUser.status == 1,
+            SysRole.code.in_(role_codes),
+        ]
+        if group_code:
+            conds.append(SysUser.expert_group == group_code)
         stmt = (
             select(SysUser, SysRole)
             .join(SysRole, SysRole.id == SysUser.role_id)
-            .where(
-                SysUser.is_deleted == 0,
-                SysUser.status == 1,
-                SysRole.code.in_(role_codes),
-            )
+            .where(*conds)
             .order_by(SysRole.id, SysUser.id)
         )
         return [(row[0], row[1]) for row in (await self.db.execute(stmt)).all()]

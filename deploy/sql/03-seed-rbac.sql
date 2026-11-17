@@ -9,7 +9,12 @@
 --   supervisor  / Smart@123    服务台主管
 --   frontline   / Smart@123    一线调度
 --   frontline02 / Smart@123    一线调度（第二人，用于演示改派）
---   secondline  / Smart@123    二线工程师
+--   frontline03 / Smart@123    一线调度（第三人；三一线平级共处理整批）
+--   secondline  / Smart@123    二线工程师·桌面 desk
+--   secondline02/ Smart@123    二线工程师·网络 network
+--   secondline03/ Smart@123    二线工程师·应用 app
+--   secondline04/ Smart@123    二线工程师·账号 account
+--   secondline05/ Smart@123    二线工程师·硬件 hardware
 --   viewer      / Smart@123    只读
 -- 这几个账号仅用于本地演示与验收，部署到任何共享环境前必须改密。
 -- ============================================================================
@@ -26,13 +31,14 @@ VALUES
     ('viewer',     '只读',       1, '仅查看工单与知识问答',          0)
 ON DUPLICATE KEY UPDATE name = VALUES(name), remark = VALUES(remark), is_builtin = 1;
 
--- ---------------------------------------------------------------- 权限码（16 个，模块.动作）
+-- ---------------------------------------------------------------- 权限码（17 个，模块.动作）
 INSERT INTO sys_permission (code, module, action, name, is_deleted)
 VALUES
     ('ticket:view',    'ticket', 'view',    '工单查看',       0),
     ('ticket:query',   'ticket', 'query',   '工单检索（工具）', 0),
     ('ticket:assign',  'ticket', 'assign',  '工单分派',       0),
     ('ticket:review',  'ticket', 'review',  '二线复核',       0),
+    ('ticket:redirect','ticket', 'redirect','错分回退（受限，不含分派权）', 0),
     ('faq:propose',    'faq',    'propose', 'FAQ 候选提交',   0),
     ('faq:confirm',    'faq',    'confirm', 'FAQ 复核生效',   0),
     ('faq:manage',     'faq',    'manage',  'FAQ 手工增删改（仅管理员）', 0),
@@ -76,11 +82,12 @@ WHERE r.code = 'frontline' AND p.code IN (
     'faq:propose', 'kb:chat', 'agent:run'
 );
 
--- 二线工程师：复核回填 + 问答 + 评估；无分派权限（权限类单只能由二线处理，不是分派）
+-- 二线工程师：复核回填 + 问答 + 评估 + 错分回退；无分派权限（权限类单只能由二线处理，不是分派）
+-- ticket:redirect 是受限权限：只能把 assigned 且非权限类的单退回 pending，不能采纳/批量确认。
 INSERT INTO sys_role_permission (role_id, permission_id)
 SELECT r.id, p.id FROM sys_role r JOIN sys_permission p
 WHERE r.code = 'secondline' AND p.code IN (
-    'ticket:view', 'ticket:query', 'ticket:review',
+    'ticket:view', 'ticket:query', 'ticket:review', 'ticket:redirect',
     'faq:propose', 'kb:chat', 'eval:run', 'agent:run'
 );
 
@@ -172,6 +179,52 @@ SELECT 'viewer', '赵敏', 'E10046',
        '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
        r.id, 'EAST', 1, 0
 FROM sys_role r WHERE r.code = 'viewer';
+
+-- 第三个一线：与 frontline / frontline02 完全平级，三人共处理同一批待分派工单
+INSERT IGNORE INTO sys_user
+    (username, name, employee_no, password_hash, role_id, campus, status, is_deleted)
+SELECT 'frontline03', '孙浩', 'E10025',
+       '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
+       r.id, 'HQ', 1, 0
+FROM sys_role r WHERE r.code = 'frontline';
+
+-- 二线另两人：secondline/02/03 已建（DB 内可能残留旧种子），这里补齐 04/05
+INSERT IGNORE INTO sys_user
+    (username, name, employee_no, password_hash, role_id, campus, status, is_deleted)
+SELECT 'secondline04', '冯涛', 'E10038',
+       '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
+       r.id, 'EAST', 1, 0
+FROM sys_role r WHERE r.code = 'secondline';
+
+INSERT IGNORE INTO sys_user
+    (username, name, employee_no, password_hash, role_id, campus, status, is_deleted)
+SELECT 'secondline05', '许静', 'E10039',
+       '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
+       r.id, 'WEST', 1, 0
+FROM sys_role r WHERE r.code = 'secondline';
+
+-- ---------------------------------------------------------------- 二线专业组绑定
+-- 用 UPDATE 而非 INSERT：secondline02/03 可能由旧种子先建，这里统一刷组别，保证幂等。
+-- 一人一组：desk / network / app / account / hardware
+UPDATE sys_user u JOIN sys_role r ON u.role_id = r.id
+SET u.expert_group = 'desk'
+WHERE r.code = 'secondline' AND u.username = 'secondline' AND u.is_deleted = 0;
+
+UPDATE sys_user u JOIN sys_role r ON u.role_id = r.id
+SET u.expert_group = 'network'
+WHERE r.code = 'secondline' AND u.username = 'secondline02' AND u.is_deleted = 0;
+
+UPDATE sys_user u JOIN sys_role r ON u.role_id = r.id
+SET u.expert_group = 'app'
+WHERE r.code = 'secondline' AND u.username = 'secondline03' AND u.is_deleted = 0;
+
+UPDATE sys_user u JOIN sys_role r ON u.role_id = r.id
+SET u.expert_group = 'account'
+WHERE r.code = 'secondline' AND u.username = 'secondline04' AND u.is_deleted = 0;
+
+UPDATE sys_user u JOIN sys_role r ON u.role_id = r.id
+SET u.expert_group = 'hardware'
+WHERE r.code = 'secondline' AND u.username = 'secondline05' AND u.is_deleted = 0;
 
 -- ---------------------------------------------------------------- 自检（执行后可核对）
 SELECT '角色' AS 项, COUNT(*) AS 数量 FROM sys_role WHERE is_deleted = 0

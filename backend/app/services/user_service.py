@@ -16,6 +16,7 @@ from app.repositories.role_repo import RoleRepository
 from app.repositories.user_repo import UserRepository
 from app.schemas.user import UserCreateIn, UserOut, UserProfileOut, UserUpdateIn
 from app.services import op_log_service
+from app.services.ticket_rules import GROUP_LABEL
 from app.utils.desensitize import mask_employee_no, mask_name
 
 ADMIN_ROLE_CODE = "admin"
@@ -31,6 +32,7 @@ def to_out(user: SysUser, role_code: str, role_name: str) -> UserOut:
         role_code=role_code,
         role_name=role_name,
         campus=user.campus,
+        expert_group=user.expert_group,
         status=user.status,
         last_login_at=user.last_login_at,
         create_at=user.create_at,
@@ -45,6 +47,10 @@ def to_profile(user: SysUser, role_code: str, role_name: str, perms: list[str]) 
         role_code=role_code,
         role_name=role_name,
         campus=user.campus,
+        expert_group=user.expert_group,
+        expert_group_name=GROUP_LABEL.get(user.expert_group or "", user.expert_group)
+        if user.expert_group
+        else None,
         perms=perms,
     )
 
@@ -90,6 +96,7 @@ class UserService:
             password_hash=hash_password(data.password),
             role_id=data.role_id,
             campus=data.campus,
+            expert_group=data.expert_group,
             status=data.status,
         )
         self.repo.add(user)
@@ -131,7 +138,7 @@ class UserService:
             await self._guard_last_admin(user, old_role, "停用")
 
         changed: dict[str, object] = {}
-        for field in ("name", "employee_no", "campus", "status"):
+        for field in ("name", "employee_no", "campus", "expert_group", "status"):
             value = getattr(data, field)
             if value is not None and value != getattr(user, field):
                 setattr(user, field, value)

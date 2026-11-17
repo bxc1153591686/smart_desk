@@ -131,6 +131,14 @@ async function handleLogout(): Promise<void> {
 
         <div class="header-right">
           <el-tag size="small" type="info" effect="plain">{{ userStore.profile?.role_name }}</el-tag>
+          <el-tag
+            v-if="userStore.profile?.expert_group"
+            size="small"
+            type="success"
+            effect="plain"
+          >
+            {{ userStore.profile.expert_group_name ?? userStore.profile.expert_group }}
+          </el-tag>
           <el-dropdown trigger="click">
             <span class="user-entry">
               {{ userStore.profile?.name }}
@@ -139,6 +147,9 @@ async function handleLogout(): Promise<void> {
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item disabled>登录名：{{ userStore.profile?.username }}</el-dropdown-item>
+                <el-dropdown-item v-if="userStore.profile?.expert_group" disabled>
+                  负责类别：{{ userStore.profile.expert_group_name ?? userStore.profile.expert_group }}
+                </el-dropdown-item>
                 <el-dropdown-item disabled>园区：{{ userStore.profile?.campus ?? '未设置' }}</el-dropdown-item>
                 <el-dropdown-item divided @click="handleLogout">退出登录</el-dropdown-item>
               </el-dropdown-menu>

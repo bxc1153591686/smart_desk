@@ -18,6 +18,8 @@ class UserProfileOut(BaseModel):
     role_code: str
     role_name: str
     campus: str | None = None
+    expert_group: str | None = Field(default=None, description="二线负责的专业组编码")
+    expert_group_name: str | None = Field(default=None, description="专业组中文名")
     perms: list[str] = Field(default_factory=list, description="权限码快照")
 
 
@@ -30,6 +32,7 @@ class UserOut(BaseModel):
     role_code: str
     role_name: str
     campus: str | None = None
+    expert_group: str | None = Field(default=None, description="二线负责的专业组编码")
     status: int = Field(description="1 启用 0 停用")
     last_login_at: datetime | None = None
     create_at: datetime
@@ -44,6 +47,7 @@ class UserCreateIn(BaseModel):
     employee_no: str | None = Field(default=None, max_length=32)
     role_id: int = Field(gt=0)
     campus: str | None = Field(default=None, max_length=32)
+    expert_group: str | None = Field(default=None, max_length=32, description="二线负责专业组")
     status: int = Field(default=1, ge=0, le=1)
 
 
@@ -54,6 +58,7 @@ class UserUpdateIn(BaseModel):
     employee_no: str | None = Field(default=None, max_length=32)
     role_id: int | None = Field(default=None, gt=0)
     campus: str | None = Field(default=None, max_length=32)
+    expert_group: str | None = Field(default=None, max_length=32, description="二线负责专业组")
     status: int | None = Field(default=None, ge=0, le=1)
 
 

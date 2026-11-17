@@ -47,6 +47,14 @@ class BizTicket(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
         BigInteger, index=True, comment="同源批量合并批次（可空）"
     )
     assignee_id: Mapped[int | None] = mapped_column(BigInteger, comment="当前处理人")
+    # 1 = 曾被二线判错分退回。状态已回 pending，但保留标记让一线队列置顶红标，
+    # 避免退回单和普通新单混淆（红线"一键改回"的可辨识性）。
+    is_redirected: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        comment="1 曾被二线判错分退回，一线队列红标",
+    )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, comment="关闭时间，算处理时长用")
 
     __table_args__ = (
@@ -55,4 +63,5 @@ class BizTicket(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
             name="ticket_status_enum",
         ),
         Index("ix_biz_ticket_status_group", "status", "group_code"),
+        Index("ix_biz_ticket_redirected", "is_redirected", "status"),
     )

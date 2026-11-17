@@ -38,6 +38,7 @@ class TicketOut(BaseModel):
     group_name: str
     status: str
     is_permission: int
+    is_redirected: int = Field(default=0, description="1 曾被二线判错分退回")
     batch_id: int | None = None
     assignee_id: int | None = None
     assignee_name: str | None = Field(default=None, description="已脱敏")
@@ -91,6 +92,14 @@ class AdoptIn(BaseModel):
     assignee_id: int = Field(gt=0, description="处理人 id")
     action: Literal["adopt", "reassign"] = "adopt"
     note: str | None = Field(default=None, max_length=500)
+
+
+class RedirectIn(BaseModel):
+    """二线错分回退：把误派给自己的普通单退回待分派池，一线重新处理。"""
+
+    reason: str = Field(min_length=1, max_length=500, description="错分原因（必填，badcase 分类）")
+    suggest_group_code: str | None = Field(default=None, max_length=32, description="建议专业组")
+    suggest_assignee_id: int | None = Field(default=None, gt=0, description="建议处理人 id")
 
 
 class ReplyIn(BaseModel):
@@ -172,3 +181,4 @@ class AssigneeOut(BaseModel):
     name: str
     role_code: str
     role_name: str
+    expert_group: str | None = Field(default=None, description="二线负责专业组编码")

@@ -20,15 +20,43 @@ const rules: FormRules = {
 
 // 演示账号：内网演示/验收时不用翻文档。真实部署环境应删掉这块，
 // 账号清单本身就是攻击面。
-const demoAccounts = [
-  { label: '管理员', username: 'admin', password: 'Admin@123' },
-  { label: '主管', username: 'supervisor', password: 'Smart@123' },
-  { label: '一线', username: 'frontline', password: 'Smart@123' },
-  { label: '二线', username: 'secondline', password: 'Smart@123' },
-  { label: '只读', username: 'viewer', password: 'Smart@123' },
+// 按角色分组；二线明确标出各自负责的专业组，登录前就能分清五个人。
+interface DemoAccount {
+  label: string
+  username: string
+  password: string
+}
+
+const demoGroups: { title: string; accounts: DemoAccount[] }[] = [
+  {
+    title: '管理',
+    accounts: [
+      { label: '管理员', username: 'admin', password: 'Admin@123' },
+      { label: '主管', username: 'supervisor', password: 'Smart@123' },
+      { label: '只读', username: 'viewer', password: 'Smart@123' },
+    ],
+  },
+  {
+    title: '一线 · 三人平级，共处理同一批',
+    accounts: [
+      { label: '一线A', username: 'frontline', password: 'Smart@123' },
+      { label: '一线B', username: 'frontline02', password: 'Smart@123' },
+      { label: '一线C', username: 'frontline03', password: 'Smart@123' },
+    ],
+  },
+  {
+    title: '二线 · 各管一类',
+    accounts: [
+      { label: '二线·桌面', username: 'secondline', password: 'Smart@123' },
+      { label: '二线·网络', username: 'secondline02', password: 'Smart@123' },
+      { label: '二线·应用', username: 'secondline03', password: 'Smart@123' },
+      { label: '二线·账号', username: 'secondline04', password: 'Smart@123' },
+      { label: '二线·硬件', username: 'secondline05', password: 'Smart@123' },
+    ],
+  },
 ]
 
-function fill(account: { username: string; password: string }): void {
+function fill(account: DemoAccount): void {
   form.username = account.username
   form.password = account.password
 }
@@ -106,16 +134,19 @@ async function submit(): Promise<void> {
 
         <div class="demo">
           <div class="demo-title">演示账号（点击填入）</div>
-          <div class="demo-list">
-            <el-tag
-              v-for="account in demoAccounts"
-              :key="account.username"
-              class="demo-tag"
-              effect="plain"
-              @click="fill(account)"
-            >
-              {{ account.label }} · {{ account.username }}
-            </el-tag>
+          <div v-for="group in demoGroups" :key="group.title" class="demo-group">
+            <div class="demo-group-title">{{ group.title }}</div>
+            <div class="demo-list">
+              <el-tag
+                v-for="account in group.accounts"
+                :key="account.username"
+                class="demo-tag"
+                effect="plain"
+                @click="fill(account)"
+              >
+                {{ account.label }} · {{ account.username }}
+              </el-tag>
+            </div>
           </div>
         </div>
       </div>
@@ -237,14 +268,29 @@ async function submit(): Promise<void> {
   margin-bottom: 10px;
 }
 
+.demo-group {
+  margin-bottom: 12px;
+}
+
+.demo-group:last-child {
+  margin-bottom: 0;
+}
+
+.demo-group-title {
+  font-size: 11px;
+  color: var(--sd-text-sub);
+  margin-bottom: 6px;
+}
+
 .demo-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .demo-tag {
   cursor: pointer;
+  font-size: 11px;
 }
 
 @media (max-width: 960px) {

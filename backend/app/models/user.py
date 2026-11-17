@@ -24,6 +24,9 @@ class SysUser(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
     # 不单独建索引：ix_sys_user_role_status 以 role_id 为前缀
     role_id: Mapped[int] = mapped_column(BigInteger, comment="角色 id")
     campus: Mapped[str | None] = mapped_column(String(32), comment="所属园区（3 个）")
+    # 二线工程师负责的专业组编码（desk/network/app/account/hardware）；非二线为空。
+    # 推荐器与错分回退下拉按此过滤，保证"每人只处理自己那类"。
+    expert_group: Mapped[str | None] = mapped_column(String(32), comment="二线负责的专业组编码")
     status: Mapped[int] = mapped_column(
         SmallInteger, default=1, server_default="1", comment="1 启用 0 停用"
     )

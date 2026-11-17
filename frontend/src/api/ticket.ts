@@ -10,6 +10,7 @@ export interface TicketItem {
   group_name: string
   status: string
   is_permission: number
+  is_redirected: number
   batch_id: number | null
   assignee_id: number | null
   assignee_name: string | null
@@ -108,6 +109,7 @@ export interface Assignee {
   name: string
   role_code: string
   role_name: string
+  expert_group: string | null
 }
 
 export interface TicketQuery {
@@ -120,6 +122,13 @@ export interface TicketQuery {
   campus?: string
   batch_id?: number
   assignee_id?: number
+  redirected?: number
+}
+
+export interface RedirectParams {
+  reason: string
+  suggest_group_code?: string
+  suggest_assignee_id?: number
 }
 
 export const ticketApi = {
@@ -127,8 +136,11 @@ export const ticketApi = {
 
   stats: () => request<TicketStats>({ url: '/tickets/stats' }),
 
-  assignees: (roleCode?: string) =>
-    request<Assignee[]>({ url: '/tickets/assignees', params: { role_code: roleCode } }),
+  assignees: (roleCode?: string, groupCode?: string) =>
+    request<Assignee[]>({
+      url: '/tickets/assignees',
+      params: { role_code: roleCode, group_code: groupCode },
+    }),
 
   detail: (id: number) => request<TicketDetail>({ url: `/tickets/${id}` }),
 
@@ -146,6 +158,9 @@ export const ticketApi = {
     request<TicketItem>({ url: `/tickets/${id}/reply`, method: 'post', data: { content } }),
 
   submitReview: (id: number) => request<TicketItem>({ url: `/tickets/${id}/submit-review`, method: 'post' }),
+
+  redirect: (id: number, data: RedirectParams) =>
+    request<TicketItem>({ url: `/tickets/${id}/redirect`, method: 'post', data }),
 
   effectiveness: (id: number, data: { effective: boolean; reason?: string; note?: string; faq_candidate?: boolean }) =>
     request<TicketItem>({ url: `/tickets/${id}/effectiveness`, method: 'post', data }),

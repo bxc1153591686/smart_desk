@@ -21,6 +21,8 @@ export interface UserProfile {
   role_code: string
   role_name: string
   campus: string | null
+  expert_group: string | null
+  expert_group_name: string | null
   perms: string[]
 }
 
@@ -41,6 +43,7 @@ export interface UserItem {
   role_code: string
   role_name: string
   campus: string | null
+  expert_group: string | null
   status: number
   last_login_at: string | null
   create_at: string

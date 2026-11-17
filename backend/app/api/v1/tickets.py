@@ -22,6 +22,7 @@ from app.schemas.ticket import (
     BatchOut,
     EffectivenessIn,
     RecommendOut,
+    RedirectIn,
     ReplyIn,
     TicketCreateIn,
     TicketDetailOut,
@@ -46,6 +47,11 @@ CanReview = Annotated[CurrentUser, Depends(require_permission("ticket:review"))]
 CanProcess = Annotated[
     CurrentUser, Depends(require_any_permission("ticket:assign", "ticket:review"))
 ]
+# 错分回退：二线靠受限的 ticket:redirect，一线/主管靠 ticket:assign。
+# 不给二线完整 assign，避免它顺手采纳/批量确认权限类单。
+CanRedirect = Annotated[
+    CurrentUser, Depends(require_any_permission("ticket:assign", "ticket:redirect"))
+]
 
 
 @router.get("", summary="工单分页列表")
@@ -62,6 +68,7 @@ async def list_tickets(
     assignee_id: Annotated[
         int | None, Query(description="按处理人过滤（二线待处理队列用）")
     ] = None,
+    redirected: Annotated[int | None, Query(ge=0, le=1, description="只看/排除错分退回单")] = None,
 ) -> ApiResponse[PageResult[TicketOut]]:
     items, total = await TicketService(db).list_tickets(
         offset=page.offset,
@@ -73,6 +80,7 @@ async def list_tickets(
         campus=campus,
         batch_id=batch_id,
         assignee_id=assignee_id,
+        redirected=redirected,
     )
     return ApiResponse.ok(
         PageResult(items=items, total=total, page=page.page, page_size=page.page_size)
@@ -153,8 +161,9 @@ async def list_assignees(
     db: DbSession,
     _: CanAssign,
     role_code: Annotated[str | None, Query(description="限定角色，如 secondline")] = None,
+    group_code: Annotated[str | None, Query(description="按专业组过滤二线（expert_group）")] = None,
 ) -> ApiResponse[list[AssigneeOut]]:
-    return ApiResponse.ok(await TicketService(db).assignees(role_code))
+    return ApiResponse.ok(await TicketService(db).assignees(role_code, group_code=group_code))
 
 
 @router.get("/{ticket_id}", summary="工单详情（含事件流）")
@@ -192,6 +201,15 @@ async def adopt(
     ticket_id: int, data: AdoptIn, db: DbSession, user: CanAssign, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(await TicketService(db).adopt(ticket_id, data, user, client_ip(request)))
+
+
+@router.post("/{ticket_id}/redirect", summary="错分回退（二线判错退回待分派池）")
+async def redirect_ticket(
+    ticket_id: int, data: RedirectIn, db: DbSession, user: CanRedirect, request: Request
+) -> ApiResponse[TicketOut]:
+    return ApiResponse.ok(
+        await TicketService(db).redirect(ticket_id, data, user, client_ip(request))
+    )
 
 
 @router.post("/{ticket_id}/start", summary="开始处理")
