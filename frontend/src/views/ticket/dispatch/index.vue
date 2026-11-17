@@ -180,55 +180,119 @@ async function doSubmitReview(row: TicketItem): Promise<void> {
 }
 
 // ---------------- 批量导入 ----------------
+interface ImportFileItem {
+  uid: number
+  file: File
+  check: TicketImportCheck | null
+  checking: boolean
+  error: string | null
+  result: TicketImportResult | null
+}
+
+const MAX_IMPORT_FILES = 10
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024
 const importVisible = ref(false)
-const importFile = ref<File | null>(null)
-const importResult = ref<TicketImportResult | null>(null)
-const importCheck = ref<TicketImportCheck | null>(null)
-const checking = ref(false)
+const importFiles = ref<ImportFileItem[]>([])
+const importSeq = ref(0)
+const checkingCount = computed(() => importFiles.value.filter((f) => f.checking).length)
+const importAggregate = computed(() => {
+  const results = importFiles.value.flatMap((f) => (f.result ? [f.result] : []))
+  return {
+    total: results.reduce((s, r) => s + r.total, 0),
+    created: results.reduce((s, r) => s + r.created, 0),
+    failed: results.reduce((s, r) => s + r.failed, 0),
+    errors: importFiles.value.flatMap((f) =>
+      (f.result?.errors ?? []).map((e) => ({ ...e, reason: `${f.file.name} 第 ${e.row} 行：${e.reason}` })),
+    ),
+  }
+})
 const importing = ref(false)
 
 function openImport(): void {
-  importFile.value = null
-  importResult.value = null
-  importCheck.value = null
+  importFiles.value = []
   importVisible.value = true
+}
+
+function clearImportResults(): void {
+  importFiles.value.forEach((f) => {
+    f.result = null
+  })
 }
 
 async function onPickChange(uploadFile: { raw: File }): Promise<void> {
   const file = uploadFile.raw
   if (!/\.(csv|xlsx|xlsm)$/i.test(file.name)) {
-    ElMessage.warning('仅支持 .csv / .xlsx 文件')
-    importFile.value = null
+    ElMessage.warning('仅支持 .csv / .xlsx 文件，已忽略该文件')
     return
   }
-  importFile.value = file
-  importResult.value = null
-  importCheck.value = null
+  if (file.size > MAX_IMPORT_BYTES) {
+    ElMessage.warning(`${file.name} 超过 5MB，请拆分后重试`)
+    return
+  }
+  if (importFiles.value.some((f) => f.file.name === file.name && f.file.size === file.size)) {
+    ElMessage.warning(`${file.name} 已在列表中，已忽略重复选择`)
+    return
+  }
+  if (importFiles.value.length >= MAX_IMPORT_FILES) {
+    ElMessage.warning(`一次最多选择 ${MAX_IMPORT_FILES} 个文件`)
+    return
+  }
+
+  const item = reactive<ImportFileItem>({
+    uid: ++importSeq.value,
+    file,
+    check: null,
+    checking: true,
+    error: null,
+    result: null,
+  })
+  importFiles.value.push(item)
+  clearImportResults()
   // 选文件即预检：让"这张表是不是传过"在提交之前就有答案
-  checking.value = true
   try {
-    importCheck.value = await ticketApi.checkImport(file)
-    if (importCheck.value.duplicates.length) {
-      ElMessage.warning(`检测到 ${importCheck.value.duplicates.length} 条重复，导入时会自动跳过`)
+    item.check = await ticketApi.checkImport(file)
+    if (item.check.duplicates.length) {
+      ElMessage.warning(`${file.name} 检测到 ${item.check.duplicates.length} 条重复，导入时会自动跳过`)
     }
+  } catch (e) {
+    item.error = `预检失败：${(e as { message?: string })?.message ?? '未知错误'}`
   } finally {
-    checking.value = false
+    item.checking = false
   }
 }
 
+function removeImportFile(uid: number): void {
+  importFiles.value = importFiles.value.filter((f) => f.uid !== uid)
+  clearImportResults()
+}
+
 async function doImport(): Promise<void> {
-  if (!importFile.value) {
+  if (!importFiles.value.length) {
     ElMessage.warning('请先选择文件')
     return
   }
   importing.value = true
+  clearImportResults()
+  let created = 0
+  let failed = 0
+  let skipped = 0
   try {
-    importResult.value = await ticketApi.importTickets(importFile.value)
-    const r = importResult.value
-    const skipped = r.skipped_ticket_nos?.length ?? 0
-    if (r.failed === 0) ElMessage.success(`成功导入 ${r.created} 张工单`)
-    else if (skipped > 0) ElMessage.warning(`导入完成：成功 ${r.created}，跳过重复 ${skipped}，其他失败 ${r.failed - skipped}`)
-    else ElMessage.warning(`导入完成：成功 ${r.created}，失败 ${r.failed}`)
+    for (const item of importFiles.value) {
+      try {
+        const result = await ticketApi.importTickets(item.file)
+        item.result = result
+        created += result.created
+        failed += result.failed
+        skipped += result.skipped_ticket_nos?.length ?? 0
+      } catch (e) {
+        item.error = `导入失败：${(e as { message?: string })?.message ?? '未知错误'}`
+        failed += item.check?.total ?? 0
+      }
+    }
+    const files = importFiles.value.length
+    if (failed === 0) ElMessage.success(`${files} 个文件共导入 ${created} 张工单`)
+    else if (skipped > 0) ElMessage.warning(`导入完成：成功 ${created}，跳过重复 ${skipped}，其他失败 ${failed - skipped}`)
+    else ElMessage.warning(`导入完成：成功 ${created}，失败 ${failed}`)
     await Promise.all([load(), refreshAll()])
   } finally {
     importing.value = false
@@ -707,60 +771,69 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
           :auto-upload="false"
           :show-file-list="false"
           :on-change="onPickChange"
-          accept=".csv,.xlsx"
+          accept=".csv,.xlsx,.xlsm"
+          multiple
         >
-          <el-button type="primary" plain>选择文件</el-button>
+          <el-button type="primary" plain>选择文件（可多选）</el-button>
         </el-upload>
-        <span class="import-file">{{ importFile?.name ?? '未选择文件' }}</span>
         <el-button link type="primary" @click="downloadTemplate">下载模板</el-button>
+        <span class="muted">最多 {{ MAX_IMPORT_FILES }} 个文件，单个不超过 5MB</span>
       </div>
 
-      <template v-if="importCheck">
-        <el-alert
-          v-if="importCheck.duplicates.length"
-          type="warning"
-          :closable="false"
-          show-icon
-          :title="`已上传过 ${importCheck.duplicates.length} 条：导入时将自动跳过，不会重复建单`"
-          class="tip"
-        />
-        <el-alert
-          v-else
-          type="success"
-          :closable="false"
-          show-icon
-          :title="`预检通过：这 ${importCheck.total} 条均未上传过`"
-          class="tip"
-        />
-        <div v-if="importCheck.duplicates.length" class="import-errors">
-          <div v-for="d in importCheck.duplicates" :key="d.row" class="import-error">
-            第 {{ d.row }} 行「{{ d.title }}」→ 已存在 {{ d.ticket_no }}
+      <div v-if="importFiles.length" class="import-file-list">
+        <div v-for="item in importFiles" :key="item.uid" class="import-file-row">
+          <el-tag closable disable-transitions type="info" @close="removeImportFile(item.uid)">
+            {{ item.file.name }}
+          </el-tag>
+          <span v-if="item.checking" class="muted">正在检查是否已上传…</span>
+          <span v-else-if="item.error" class="danger">{{ item.error }}</span>
+          <template v-else-if="item.check">
+            <span :class="item.check.duplicates.length ? 'warn-text' : 'ok'">
+              预检 {{ item.check.total }} 条，重复 {{ item.check.duplicates.length }} 条
+            </span>
+            <span v-if="item.result" class="muted">
+              成功 {{ item.result.created }} / 失败 {{ item.result.failed }}
+            </span>
+          </template>
+        </div>
+      </div>
+      <div v-else class="muted import-file-empty">未选择文件</div>
+
+      <template v-for="item in importFiles" :key="`detail-${item.uid}`">
+        <div v-if="item.check?.duplicates.length" class="import-file-detail">
+          <div class="import-file-detail-title">{{ item.file.name }} · 已上传的行</div>
+          <div class="import-errors">
+            <div v-for="d in item.check.duplicates" :key="d.row" class="import-error">
+              第 {{ d.row }} 行「{{ d.title }}」→ 已存在 {{ d.ticket_no }}
+            </div>
           </div>
         </div>
       </template>
-      <div v-else-if="checking" class="muted">正在检查是否已上传…</div>
 
-      <template v-if="importResult">
-        <el-divider content-position="left">导入结果</el-divider>
+      <template v-if="importAggregate.total">
+        <el-divider content-position="left">导入结果（{{ importFiles.length }} 个文件）</el-divider>
         <el-descriptions :column="3" border size="small" class="import-summary">
-          <el-descriptions-item label="数据行">{{ importResult.total }}</el-descriptions-item>
+          <el-descriptions-item label="数据行">{{ importAggregate.total }}</el-descriptions-item>
           <el-descriptions-item label="成功">
-            <span class="ok">{{ importResult.created }}</span>
+            <span class="ok">{{ importAggregate.created }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="失败">
-            <span :class="{ danger: importResult.failed > 0 }">{{ importResult.failed }}</span>
+            <span :class="{ danger: importAggregate.failed > 0 }">{{ importAggregate.failed }}</span>
           </el-descriptions-item>
         </el-descriptions>
-        <div v-if="importResult.errors.length" class="import-errors">
-          <div v-for="e in importResult.errors" :key="e.row" class="import-error">
-            第 {{ e.row }} 行：{{ e.reason }}
-          </div>
+        <div v-if="importAggregate.errors.length" class="import-errors">
+          <div v-for="(e, i) in importAggregate.errors" :key="i" class="import-error">{{ e.reason }}</div>
         </div>
       </template>
 
       <template #footer>
         <el-button @click="importVisible = false">关闭</el-button>
-        <el-button type="primary" :loading="importing" :disabled="!importFile" @click="doImport">
+        <el-button
+          type="primary"
+          :loading="importing"
+          :disabled="!importFiles.length || checkingCount > 0"
+          @click="doImport"
+        >
           开始导入
         </el-button>
       </template>
@@ -1001,9 +1074,38 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
   margin: 4px 0;
 }
 
-.import-file {
-  color: var(--sd-text-sub);
+.import-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.import-file-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.import-file-empty {
+  margin: 8px 0;
   font-size: 13px;
+}
+
+.import-file-detail {
+  margin: 8px 0;
+}
+
+.import-file-detail-title {
+  font-size: 12px;
+  color: var(--sd-text-sub);
+  margin-bottom: 4px;
+}
+
+.warn-text {
+  color: var(--sd-warning, #e6a23c);
 }
 
 .import-summary {
