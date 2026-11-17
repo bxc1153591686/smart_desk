@@ -1,9 +1,10 @@
 """管理员手工补录常见问题库（幂等，可重复运行）。
 
-数据来源：`scripts/faq_manual_entries.json`，由 `文档添加/知识库补充/` 的 12 篇
-操作指引提炼成可直接用于问答召回的短问答。走 `POST /api/v1/faq/entries`
+数据来源：`scripts/faq_manual_entries*.json`，由 `文档添加/知识库补充/` 的 12 篇
+操作指引及 12 类工单样例提炼成可直接用于问答召回的短问答。走 `POST /api/v1/faq/entries`
 管理员入口：v1 直接生效、写操作审计，不经过工单候选复核（人工撰写的内容
-不需要他人背书）。
+不需要他人背书）。新增批次只需再放一个 `faq_manual_entries_<批次>.json`，脚本
+会自动按文件名顺序读取。
 
 用法：
     python -m scripts.seed_faq_manual                 # 默认连 http://127.0.0.1:8000
@@ -26,7 +27,7 @@ import httpx
 DEFAULT_ADMIN_PASSWORD = "Admin@123"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 API_PREFIX = "/api/v1"
-DATA_FILE = Path(__file__).with_name("faq_manual_entries.json")
+DATA_FILES = sorted(Path(__file__).parent.glob("faq_manual_entries*.json"))
 
 
 def main() -> None:
@@ -35,7 +36,9 @@ def main() -> None:
     parser.add_argument("--username", default="admin")
     args = parser.parse_args()
 
-    entries: list[dict[str, str]] = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    entries: list[dict[str, str]] = []
+    for path in DATA_FILES:
+        entries.extend(json.loads(path.read_text(encoding="utf-8")))
     password = os.getenv("SMARTDESK_ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD)
     base = args.base_url.rstrip("/") + API_PREFIX
 
