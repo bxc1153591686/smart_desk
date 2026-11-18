@@ -157,13 +157,11 @@ export const ticketApi = {
   reply: (id: number, content: string) =>
     request<TicketItem>({ url: `/tickets/${id}/reply`, method: 'post', data: { content } }),
 
-  submitReview: (id: number) => request<TicketItem>({ url: `/tickets/${id}/submit-review`, method: 'post' }),
-
   redirect: (id: number, data: RedirectParams) =>
     request<TicketItem>({ url: `/tickets/${id}/redirect`, method: 'post', data }),
 
-  effectiveness: (id: number, data: { effective: boolean; reason?: string; note?: string; faq_candidate?: boolean }) =>
-    request<TicketItem>({ url: `/tickets/${id}/effectiveness`, method: 'post', data }),
+  confirm: (id: number, data: { effective: boolean; reason?: string; note?: string; faq_candidate?: boolean }) =>
+    request<TicketItem>({ url: `/tickets/${id}/confirm`, method: 'post', data }),
 
   checkImport: (file: File) => {
     const form = new FormData()

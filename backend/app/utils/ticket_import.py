@@ -33,6 +33,11 @@ _HEADER_ALIASES: dict[str, str] = {
     "所属园区": "reporter_campus",
     "campus": "reporter_campus",
     "reportercampus": "reporter_campus",
+    "报单人": "reporter_username",
+    "报单人账号": "reporter_username",
+    "提单人": "reporter_username",
+    "reporter": "reporter_username",
+    "reporterusername": "reporter_username",
 }
 
 _CAMPUS_ALIASES: dict[str, str] = {
@@ -47,7 +52,7 @@ _CAMPUS_ALIASES: dict[str, str] = {
     "west": "WEST",
 }
 
-_FIELDS = ("title", "description", "group_code", "reporter_campus")
+_FIELDS = ("title", "description", "group_code", "reporter_campus", "reporter_username")
 
 
 def _norm_header(value: object) -> str:

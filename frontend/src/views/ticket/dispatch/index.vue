@@ -193,7 +193,7 @@ async function doReply(): Promise<void> {
   try {
     // reply 接受 assigned 与 processing，直接把工单推进到「已回复」
     await ticketApi.reply(handleRow.value.id, replyContent.value.trim())
-    ElMessage.success('已回复，接下来点「提交复核」送二线')
+    ElMessage.success('已回复，工单进入待报单人确认')
     handleVisible.value = false
     await Promise.all([load(), refreshAll()])
   } finally {
@@ -201,11 +201,6 @@ async function doReply(): Promise<void> {
   }
 }
 
-async function doSubmitReview(row: TicketItem): Promise<void> {
-  await ticketApi.submitReview(row.id)
-  ElMessage.success(`已提交复核，二线复核页可见 ${row.ticket_no}`)
-  await Promise.all([load(), refreshAll()])
-}
 
 // ---------------- 批量导入 ----------------
 interface ImportFileItem {
@@ -588,14 +583,6 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
             >
               回复
             </el-button>
-            <el-button
-              v-if="row.status === 'replied'"
-              link
-              type="warning"
-              @click="doSubmitReview(row)"
-            >
-              提交复核
-            </el-button>
             <el-button link @click="openDetail(row)">详情</el-button>
           </template>
         </el-table-column>
@@ -923,7 +910,7 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="写明实际处理方案或按历史方案回复。提交后工单变为「已回复」，再到列表点「提交复核」即可送二线。"
+        title="写明实际处理方案或按历史方案回复。提交后工单进入「待报单人确认」，由报单人验收。"
         class="tip"
       />
       <el-input

@@ -45,6 +45,14 @@ const demoGroups: { title: string; accounts: DemoAccount[] }[] = [
     ],
   },
   {
+    title: '报单人 · 提交报修并验收自己的单',
+    accounts: [
+      { label: '报单人·张敏', username: 'reporter', password: 'Smart@123' },
+      { label: '报单人·李娜', username: 'reporter02', password: 'Smart@123' },
+      { label: '报单人·王磊', username: 'reporter03', password: 'Smart@123' },
+    ],
+  },
+  {
     title: '二线 · 各管一类',
     accounts: [
       { label: '二线·桌面', username: 'secondline', password: 'Smart@123' },

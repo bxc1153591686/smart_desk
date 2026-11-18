@@ -464,7 +464,9 @@ def upgrade() -> None:
             comment="软删除：0 正常 1 已删",
         ),
         sa.CheckConstraint(
-            "status IN ('pending','assigned','processing','replied','reviewing','closed')",
+            "status IN ("
+            "'pending','assigned','processing','replied','reviewing','pending_confirm','closed'"
+            ")",
             name=op.f("ck_biz_ticket_ticket_status_enum"),
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_biz_ticket")),

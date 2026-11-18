@@ -38,6 +38,7 @@ class TicketRepository:
         campus: str | None = None,
         batch_id: int | None = None,
         assignee_id: int | None = None,
+        reporter_id: int | None = None,
         redirected: int | None = None,
     ) -> tuple[list[BizTicket], int]:
         conds = [BizTicket.is_deleted == 0]
@@ -47,6 +48,8 @@ class TicketRepository:
             conds.append(BizTicket.is_redirected == redirected)
         if assignee_id is not None:
             conds.append(BizTicket.assignee_id == assignee_id)
+        if reporter_id is not None:
+            conds.append(BizTicket.reporter_id == reporter_id)
         if group_code:
             conds.append(BizTicket.group_code == group_code)
         if is_permission is not None:

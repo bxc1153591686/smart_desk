@@ -4,7 +4,8 @@
 - 不自动执行账号/权限变更 → 本模块没有任何"改权限"的动作，权限类单只允许转二线与关闭；
 - 权限类单强制二线 → `adopt()` 里对 is_permission=1 的工单校验处理人角色必须是 secondline，
   且一线角色不能采纳自动推荐结果；
-- 不自动判定已解决 → `effectiveness()` 必须由二线提交结论，无效必须写原因；
+- 不自动判定已解决 → 二线只负责处理与回复，是否真的解决由报单人在 confirm() 里
+  验收：有效才关单，无效带反馈退回原处理人（不改派），归属硬校验 reporter_id；
 - 合并不自动生效 → 扫描只产出 candidate 批次，`confirm_batch()` 由人确认后才 confirmed。
 """
 
@@ -56,11 +57,13 @@ STATUS_LABEL = {
     "processing": "处理中",
     "replied": "已回复",
     "reviewing": "待复核",
+    "pending_confirm": "待报单人确认",
     "closed": "已关闭",
 }
 
 SECOND_LINE_ROLE = "secondline"
 FRONTLINE_ROLE = "frontline"
+REPORTER_ROLE = "reporter"
 
 
 class TicketService:
@@ -111,6 +114,8 @@ class TicketService:
         # 五个二线各管一类，不能靠前端自觉——否则网络通信专家能看到/处理桌面终端的单。
         if viewer is not None and viewer.role_code == SECOND_LINE_ROLE and viewer.expert_group:
             filters["group_code"] = viewer.expert_group
+        if viewer is not None and viewer.role_code == REPORTER_ROLE:
+            filters["reporter_id"] = viewer.id
         rows, total = await self.repo.list_page(offset=offset, limit=limit, **filters)
         groups = await self._group_map()
         names = await self._names(rows)
@@ -141,7 +146,7 @@ class TicketService:
             pending=await self.repo.count_by_status("pending"),
             permission_pending=await self.repo.count_permission_pending(),
             candidate_batches=await self.repo.count_batches("candidate"),
-            reviewing=await self.repo.count_by_status("reviewing"),
+            reviewing=await self.repo.count_by_status("pending_confirm"),
         )
 
     async def assignees(
@@ -169,11 +174,14 @@ class TicketService:
             raise BizException(ErrorCode.PARAM_INVALID, "无法判定专业组，请手工选择后再提交")
         await self._ensure_group(group_code)
 
+        # 报单人提单强制绑本人：不让它通过 reporter_id 参数替别人报单、更替别人验收。
+        # 一线代录仍可指定 reporter_id（他们本来就是替员工录入）。
+        reporter_id = user.id if user.role_code == REPORTER_ROLE else (data.reporter_id or user.id)
         ticket = BizTicket(
             ticket_no=await self._new_no(),
             title=data.title,
             description=data.description,
-            reporter_id=data.reporter_id or user.id,
+            reporter_id=reporter_id,
             reporter_campus=data.reporter_campus,
             group_code=group_code,
             status="pending",
@@ -601,52 +609,51 @@ class TicketService:
         await self.db.commit()
         return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
 
-    async def submit_review(self, ticket_id: int, user: CurrentUser, ip: str | None) -> TicketOut:
-        ticket = await self._require(ticket_id)
-        self._guard(ticket, {"replied"}, "提交复核")
-        self._guard_assignee(ticket, user, "提交复核")
-        self._guard_expert_group(ticket, user, "提交复核")
-        self._transition(ticket, "reviewing", "submit_review", user, "提交二线复核")
-        await op_log_service.record(
-            self.db,
-            user,
-            module="ticket",
-            action="submit-review",
-            target=f"ticket:{ticket.ticket_no}",
-            ip=ip,
-        )
-        await self.db.commit()
-        return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
-
-    async def effectiveness(
+    async def confirm(
         self, ticket_id: int, data: EffectivenessIn, user: CurrentUser, ip: str | None
     ) -> TicketOut:
-        ticket = await self._require(ticket_id)
-        self._guard(ticket, {"reviewing", "replied"}, "回填有效性")
-        # 此前这里没有归属校验：任何二线都能直接 POST 关闭别人的单。补上两道闸。
-        self._guard_assignee(ticket, user, "回填有效性")
-        self._guard_expert_group(ticket, user, "回填有效性")
-        if not data.effective and not (data.reason or "").strip():
-            # 无效必须写原因：这是 badcase 分类的输入，缺原因等于这条数据废了
-            raise BizException(ErrorCode.PARAM_INVALID, "判定无效时必须填写原因")
+        """报单人验收：有效关单，无效带反馈退回原二线本人重做。
 
-        self._transition(
-            ticket,
-            "closed",
-            "effectiveness",
-            user,
-            data.note or ("有效" if data.effective else f"无效：{data.reason}"),
-            payload={
-                "effective": data.effective,
-                "reason": data.reason,
-                "faq_candidate": data.faq_candidate,
-            },
-        )
+        判定权只属于报单人本人——后端硬校验 reporter_id == user.id，管理员也不能代判。
+        无效时保留原处理人、状态回 assigned、不改派不换人，红标靠事件里 effective=False
+        与反馈原因体现，让二线一眼看到"用户说没解决，按反馈重做"。
+        """
+        ticket = await self._require(ticket_id)
+        self._guard(ticket, {"pending_confirm"}, "验收确认")
+        # 判定权只属于报单人本人：连管理员都不能代判，故不按角色放行。
+        if ticket.reporter_id != user.id:
+            raise BizException(ErrorCode.FORBIDDEN, "只能验收自己提交的工单，管理员也不能代判", 403)
+        if not data.effective and not (data.reason or "").strip():
+            raise BizException(ErrorCode.PARAM_INVALID, "反馈无效时必须填写原因")
+
+        if data.effective:
+            self._transition(
+                ticket,
+                "closed",
+                "confirm",
+                user,
+                data.note or "报单人确认：问题已解决",
+                payload={"effective": True, "reason": None, "faq_candidate": data.faq_candidate},
+            )
+        else:
+            self._transition(
+                ticket,
+                "assigned",
+                "confirm",
+                user,
+                data.note or f"报单人反馈未解决，退回本人重做：{data.reason}",
+                payload={
+                    "effective": False,
+                    "reason": data.reason,
+                    "faq_candidate": False,
+                    "return_to": "assigned",
+                },
+            )
         await op_log_service.record(
             self.db,
             user,
             module="ticket",
-            action="effectiveness",
+            action="confirm",
             target=f"ticket:{ticket.ticket_no}",
             detail={"effective": data.effective, "reason": data.reason},
             ip=ip,

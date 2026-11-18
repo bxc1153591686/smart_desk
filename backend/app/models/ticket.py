@@ -20,7 +20,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, PkMixin, SoftDeleteMixin, TimestampMixin
 
-TICKET_STATUSES = ("pending", "assigned", "processing", "replied", "reviewing", "closed")
+TICKET_STATUSES = (
+    "pending", "assigned", "processing", "replied", "reviewing", "pending_confirm", "closed"
+)
 
 
 class BizTicket(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
@@ -59,7 +61,9 @@ class BizTicket(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending','assigned','processing','replied','reviewing','closed')",
+            "status IN ("
+            "'pending','assigned','processing','replied','reviewing','pending_confirm','closed'"
+            ")",
             name="ticket_status_enum",
         ),
         Index("ix_biz_ticket_status_group", "status", "group_code"),

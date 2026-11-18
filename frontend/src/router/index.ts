@@ -32,10 +32,16 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工单分派台', icon: 'Promotion', group: '业务', permission: 'ticket:assign' },
       },
       {
+        path: 'ticket/confirm',
+        name: 'ticket-confirm',
+        component: () => import('@/views/ticket/confirm/index.vue'),
+        meta: { title: '我的报修单', icon: 'Tickets', group: '业务', permission: 'ticket:confirm' },
+      },
+      {
         path: 'ticket/review',
         name: 'ticket-review',
         component: () => import('@/views/ticket/review/index.vue'),
-        meta: { title: '二线复核', icon: 'CircleCheck', group: '业务', permission: 'ticket:review' },
+        meta: { title: '二线工作台', icon: 'CircleCheck', group: '业务', permission: 'ticket:review' },
       },
       {
         path: 'ticket/faq',

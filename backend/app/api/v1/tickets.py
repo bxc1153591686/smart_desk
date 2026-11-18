@@ -1,10 +1,14 @@
-"""工单接口：分派台 + 二线复核。
+"""工单接口：分派台 + 二线处理 + 报单人验收。
 
-权限划分刻意做成两条：
-- ticket:assign → 分派台（创建/推荐/采纳/改派/批量确认）
-- ticket:review → 二线复核（有效性回填）
-- start/reply/submit-review → assign 或 review 都可以；二线只有 review 也要能处理指派给自己的工单
-一线只有 assign、二线只有 review（见种子矩阵），所以"自己提的候选自己批"在接口层就不成立。
+权限划分（四类角色）：
+- ticket:submit  → 报单人提交工单（reporter_id 强制绑本人）
+- ticket:assign  → 一线分派台（推荐/采纳/改派/批量确认）
+- ticket:review  → 二线处理指派给自己的工单（回复后直接进入待报单人确认）
+- ticket:confirm → 报单人验收本人工单（有效关单 / 无效带反馈退回原处理人）
+- start/reply → assign 或 review 都可以；归属校验在 Service 层做。
+
+判定权只在报单人：confirm 在 Service 里硬校验 reporter_id == 当前用户，
+管理员也不能代判；"提交复核/待复核/二线有效性回填"这一旧环节已移除。
 """
 
 from typing import Annotated, Literal
@@ -42,6 +46,12 @@ router = APIRouter(prefix="/tickets", tags=["工单"])
 CanView = Annotated[CurrentUser, Depends(require_permission("ticket:view"))]
 CanAssign = Annotated[CurrentUser, Depends(require_permission("ticket:assign"))]
 CanReview = Annotated[CurrentUser, Depends(require_permission("ticket:review"))]
+CanSubmit = Annotated[CurrentUser, Depends(require_permission("ticket:submit"))]
+CanConfirm = Annotated[CurrentUser, Depends(require_permission("ticket:confirm"))]
+# 提单：报单人用自己的 submit，一线/管理员仍可代录（assign）
+CanCreate = Annotated[
+    CurrentUser, Depends(require_any_permission("ticket:submit", "ticket:assign"))
+]
 # 处理已指派工单：一线/主管靠 ticket:assign，二线靠 ticket:review。
 # 归属校验在 Service 里做，避免二线借 review 权限改派给别人的单。
 CanProcess = Annotated[
@@ -118,8 +128,15 @@ async def confirm_batch(
 
 @router.get("/import/template", summary="下载工单导入模板（CSV）")
 async def download_import_template(_: CanAssign) -> Response:
-    """表头同时给中英文，用户照着填即可；BOM 让 Excel 直接认中文不乱码。"""
-    content = "\ufeff标题,描述,专业组,园区\n打印机又坏了,前台打印机卡纸,desk,总部园区\n"
+    """表头同时给中英文，用户照着填即可；BOM 让 Excel 直接认中文不乱码。
+
+    报单人账号列：填系统里的报单人登录名（reporter/reporter02/reporter03），
+    导入后该单会归到此人，由他验收确认；留空则归到导入人（一线代录）。
+    """
+    content = (
+        "\ufeff标题,描述,专业组,园区,报单人账号\n"
+        "打印机又坏了,前台打印机卡纸,desk,总部园区,reporter\n"
+    )
     return Response(
         content=content.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
@@ -172,9 +189,9 @@ async def get_ticket(ticket_id: int, db: DbSession, _: CanView) -> ApiResponse[T
     return ApiResponse.ok(await TicketService(db).get_ticket(ticket_id))
 
 
-@router.post("", summary="新建工单（一线代录）")
+@router.post("", summary="新建工单（报单人提交 / 一线代录）")
 async def create_ticket(
-    data: TicketCreateIn, db: DbSession, user: CanAssign, request: Request
+    data: TicketCreateIn, db: DbSession, user: CanCreate, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(await TicketService(db).create(data, user, client_ip(request)))
 
@@ -227,19 +244,10 @@ async def reply(
     return ApiResponse.ok(await TicketService(db).reply(ticket_id, data, user, client_ip(request)))
 
 
-@router.post("/{ticket_id}/submit-review", summary="提交二线复核")
-async def submit_review(
-    ticket_id: int, db: DbSession, user: CanProcess, request: Request
+@router.post("/{ticket_id}/confirm", summary="报单人验收【人工确认点】有效关单/无效退回")
+async def confirm(
+    ticket_id: int, data: EffectivenessIn, db: DbSession, user: CanConfirm, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(
-        await TicketService(db).submit_review(ticket_id, user, client_ip(request))
-    )
-
-
-@router.post("/{ticket_id}/effectiveness", summary="二线有效性回填【人工确认点】")
-async def effectiveness(
-    ticket_id: int, data: EffectivenessIn, db: DbSession, user: CanReview, request: Request
-) -> ApiResponse[TicketOut]:
-    return ApiResponse.ok(
-        await TicketService(db).effectiveness(ticket_id, data, user, client_ip(request))
+        await TicketService(db).confirm(ticket_id, data, user, client_ip(request))
     )

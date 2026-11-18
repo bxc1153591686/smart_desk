@@ -175,7 +175,7 @@ CREATE TABLE biz_ticket (
     update_at DATETIME NOT NULL COMMENT '更新时间' DEFAULT now(), 
     is_deleted SMALLINT NOT NULL COMMENT '软删除：0 正常 1 已删' DEFAULT '0', 
     CONSTRAINT pk_biz_ticket PRIMARY KEY (id), 
-    CONSTRAINT ck_biz_ticket_ticket_status_enum CHECK (status IN ('pending','assigned','processing','replied','reviewing','closed')), 
+    CONSTRAINT ck_biz_ticket_ticket_status_enum CHECK (status IN ('pending','assigned','processing','replied','reviewing','pending_confirm','closed')), 
     CONSTRAINT uq_biz_ticket_ticket_no UNIQUE (ticket_no)
 );
 

@@ -16,22 +16,26 @@
 --   secondline04/ Smart@123    二线工程师·账号 account
 --   secondline05/ Smart@123    二线工程师·硬件 hardware
 --   viewer      / Smart@123    只读
+--   reporter    / Smart@123    报单人·张敏（提交工单、验收确认本人单）
+--   reporter02  / Smart@123    报单人·李娜
+--   reporter03  / Smart@123    报单人·王磊
 -- 这几个账号仅用于本地演示与验收，部署到任何共享环境前必须改密。
 -- ============================================================================
 
 SET NAMES utf8mb4;
 
--- ---------------------------------------------------------------- 角色（5 个内置）
+-- ---------------------------------------------------------------- 角色（6 个内置）
 INSERT INTO sys_role (code, name, is_builtin, remark, is_deleted)
 VALUES
     ('admin',      '管理员',     1, '全部权限，不可删改',           0),
     ('supervisor', '服务台主管', 1, '分派+复核+FAQ+评估+日志',       0),
     ('frontline',  '一线调度',   1, '分派台操作、提交 FAQ 候选',     0),
     ('secondline', '二线工程师', 1, '复核回填、处理权限类工单',      0),
+    ('reporter',   '报单人',     1, '提交工单、验收确认本人工单',    0),
     ('viewer',     '只读',       1, '仅查看工单与知识问答',          0)
 ON DUPLICATE KEY UPDATE name = VALUES(name), remark = VALUES(remark), is_builtin = 1;
 
--- ---------------------------------------------------------------- 权限码（17 个，模块.动作）
+-- ---------------------------------------------------------------- 权限码（20 个，模块.动作）
 INSERT INTO sys_permission (code, module, action, name, is_deleted)
 VALUES
     ('ticket:view',    'ticket', 'view',    '工单查看',       0),
@@ -39,6 +43,8 @@ VALUES
     ('ticket:assign',  'ticket', 'assign',  '工单分派',       0),
     ('ticket:review',  'ticket', 'review',  '二线复核',       0),
     ('ticket:redirect','ticket', 'redirect','错分回退（受限，不含分派权）', 0),
+    ('ticket:submit',  'ticket', 'submit',  '提交工单（报单人）', 0),
+    ('ticket:confirm', 'ticket', 'confirm', '验收确认本人工单（报单人）', 0),
     ('faq:propose',    'faq',    'propose', 'FAQ 候选提交',   0),
     ('faq:confirm',    'faq',    'confirm', 'FAQ 复核生效',   0),
     ('faq:manage',     'faq',    'manage',  'FAQ 手工增删改（仅管理员）', 0),
@@ -58,7 +64,7 @@ ON DUPLICATE KEY UPDATE module = VALUES(module), action = VALUES(action), name =
 -- 先按角色清空再插入：矩阵是完整快照，重复执行时避免"旧勾选残留"
 DELETE rp FROM sys_role_permission rp
 JOIN sys_role r ON r.id = rp.role_id
-WHERE r.code IN ('admin', 'supervisor', 'frontline', 'secondline', 'viewer');
+WHERE r.code IN ('admin', 'supervisor', 'frontline', 'secondline', 'reporter', 'viewer');
 
 -- 管理员：全部
 INSERT INTO sys_role_permission (role_id, permission_id)
@@ -91,6 +97,15 @@ WHERE r.code = 'secondline' AND p.code IN (
     'faq:propose', 'kb:chat', 'eval:run', 'agent:run'
 );
 
+-- 报单人：提交工单 + 验收本人单 + 查看本人单 + 知识问答；无分派/处理/复核权。
+-- 注意：「确认有效/反馈无效」虽给了 ticket:confirm 权限码，但真正的兜底是后端
+-- Service 层的 reporter_id == 当前用户.id 硬校验——管理员也不能替报单人确认。
+INSERT INTO sys_role_permission (role_id, permission_id)
+SELECT r.id, p.id FROM sys_role r JOIN sys_permission p
+WHERE r.code = 'reporter' AND p.code IN (
+    'ticket:view', 'ticket:submit', 'ticket:confirm', 'kb:chat'
+);
+
 -- 只读：看单 + 问答
 INSERT INTO sys_role_permission (role_id, permission_id)
 SELECT r.id, p.id FROM sys_role r JOIN sys_permission p
@@ -115,7 +130,8 @@ VALUES
     ('ticket_status', 'processing', '处理中', 3, NULL, 0),
     ('ticket_status', 'replied',    '已回复', 4, NULL, 0),
     ('ticket_status', 'reviewing',  '待复核', 5, NULL, 0),
-    ('ticket_status', 'closed',     '已关闭', 6, NULL, 0),
+    ('ticket_status', 'pending_confirm', '待确认', 6, '待报单人验收确认', 0),
+    ('ticket_status', 'closed',     '已关闭', 7, NULL, 0),
     -- 工单类型
     ('ticket_type', 'fault',      '故障报修', 1, NULL, 0),
     ('ticket_type', 'request',    '服务请求', 2, NULL, 0),
@@ -202,6 +218,28 @@ SELECT 'secondline05', '许静', 'E10039',
        '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
        r.id, 'WEST', 1, 0
 FROM sys_role r WHERE r.code = 'secondline';
+
+-- ---------------------------------------------------------------- 报单人（3 个，验收本人提的单）
+INSERT IGNORE INTO sys_user
+    (username, name, employee_no, password_hash, role_id, campus, status, is_deleted)
+SELECT 'reporter', '张敏', 'E20001',
+       '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
+       r.id, 'HQ', 1, 0
+FROM sys_role r WHERE r.code = 'reporter';
+
+INSERT IGNORE INTO sys_user
+    (username, name, employee_no, password_hash, role_id, campus, status, is_deleted)
+SELECT 'reporter02', '李娜', 'E20002',
+       '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
+       r.id, 'EAST', 1, 0
+FROM sys_role r WHERE r.code = 'reporter';
+
+INSERT IGNORE INTO sys_user
+    (username, name, employee_no, password_hash, role_id, campus, status, is_deleted)
+SELECT 'reporter03', '王磊', 'E20003',
+       '$2b$12$VpbRdK3K2LNHGCkIfZMmxuRvMKfGu81cCyPPPGxID076POjg6ZosG',
+       r.id, 'WEST', 1, 0
+FROM sys_role r WHERE r.code = 'reporter';
 
 -- ---------------------------------------------------------------- 二线专业组绑定
 -- 用 UPDATE 而非 INSERT：secondline02/03 可能由旧种子先建，这里统一刷组别，保证幂等。

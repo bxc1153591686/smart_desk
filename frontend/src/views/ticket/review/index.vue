@@ -13,6 +13,7 @@ const STATUS_LABEL: Record<string, string> = {
   processing: '处理中',
   replied: '已回复',
   reviewing: '待复核',
+  pending_confirm: '待报单人确认',
   closed: '已关闭',
 }
 
@@ -25,7 +26,8 @@ const ACTION_LABEL: Record<string, string> = {
   reply: '回复',
   submit_review: '提交复核',
   redirect: '错分退回',
-  effectiveness: '有效性回填',
+  confirm: '报单人验收',
+  effectiveness: '有效性回填（旧）',
   batch_merge: '并入批次',
   close: '关闭',
 }
@@ -35,7 +37,7 @@ const isSecondLine = computed(() => userStore.profile?.role_code === 'secondline
 // 二线各管一类：列表固定按负责类别过滤（服务端也会强制，这里让界面与权限一致）
 const ownGroup = computed(() => userStore.profile?.expert_group ?? undefined)
 
-// 默认看「待二线处理」：分派后立刻有数据，不再让人对着空的待复核列表怀疑人生。
+// 默认看「待二线处理」：分派后立刻有数据。
 const filters = reactive({ status: 'assigned' as string, keyword: '' })
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<TicketItem>((p, size) =>
@@ -51,63 +53,6 @@ const { page, pageSize, total, rows, loading, load, reset } = usePagination<Tick
 )
 
 onMounted(load)
-
-// ---------------- 回填 ----------------
-const dialogVisible = ref(false)
-const detail = ref<TicketDetail | null>(null)
-const detailLoading = ref(false)
-const submitting = ref(false)
-const current = ref<TicketItem | null>(null)
-
-const form = reactive({
-  effective: true,
-  reason: '',
-  note: '',
-  faqCandidate: false,
-})
-
-const lastReply = ref<string | null>(null)
-
-async function open(row: TicketItem): Promise<void> {
-  current.value = row
-  detail.value = null
-  lastReply.value = null
-  form.effective = true
-  form.reason = ''
-  form.note = ''
-  form.faqCandidate = false
-  dialogVisible.value = true
-  detailLoading.value = true
-  try {
-    detail.value = await ticketApi.detail(row.id)
-    const replies = detail.value.events.filter((e) => e.action === 'reply')
-    lastReply.value = replies.length ? (replies[replies.length - 1].summary ?? null) : null
-  } finally {
-    detailLoading.value = false
-  }
-}
-
-async function submit(): Promise<void> {
-  if (!current.value) return
-  if (!form.effective && !form.reason.trim()) {
-    ElMessage.warning('判定无效时必须填写原因')
-    return
-  }
-  submitting.value = true
-  try {
-    await ticketApi.effectiveness(current.value.id, {
-      effective: form.effective,
-      reason: form.effective ? undefined : form.reason,
-      note: form.note || undefined,
-      faq_candidate: form.faqCandidate,
-    })
-    ElMessage.success(form.effective ? '已回填有效并关闭' : '已标记无效并关闭')
-    dialogVisible.value = false
-    await load()
-  } finally {
-    submitting.value = false
-  }
-}
 
 // ---------------- 待二线处理：回复 / 提交复核 ----------------
 const handleVisible = ref(false)
@@ -130,7 +75,7 @@ async function doReply(): Promise<void> {
   handleSubmitting.value = true
   try {
     await ticketApi.reply(handleRow.value.id, replyContent.value.trim())
-    ElMessage.success('已回复，接着点「提交复核」送待复核队列')
+    ElMessage.success('已回复，工单进入待报单人确认')
     handleVisible.value = false
     await load()
   } finally {
@@ -138,11 +83,6 @@ async function doReply(): Promise<void> {
   }
 }
 
-async function doSubmitReview(row: TicketItem): Promise<void> {
-  await ticketApi.submitReview(row.id)
-  ElMessage.success(`已提交复核：${row.ticket_no} 现在可在「待复核」看到`)
-  await load()
-}
 
 // ---------------- 错分退回 ----------------
 const GROUPS = [
@@ -225,10 +165,9 @@ async function openDetail(row: TicketItem): Promise<void> {
   <div class="sd-page">
     <el-card shadow="never" class="sd-card">
       <div class="sd-toolbar queue-bar">
-        <el-radio-group v-model="filters.status" @change="reset">
+        <el-radio-group v-model="filters.status">
           <el-radio-button value="assigned">待二线处理</el-radio-button>
-          <el-radio-button value="replied">已回复待提交</el-radio-button>
-          <el-radio-button value="reviewing">待复核</el-radio-button>
+          <el-radio-button value="pending_confirm">待报单人确认</el-radio-button>
           <el-radio-button value="closed">已闭环</el-radio-button>
           <el-radio-button value="">全部</el-radio-button>
         </el-radio-group>
@@ -246,7 +185,7 @@ async function openDetail(row: TicketItem): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="流程：分派后先进入「待二线处理」→ 处理人填写回复 → 点「提交复核」才会进入「待复核」→ 二线做有效性回填。系统不自动判定有效，无效必须写明原因。"
+        title="流程：分派后进入「待二线处理」→ 处理人填写回复 → 自动进入「待报单人确认」→ 由报单人验收：有效则关单，无效则带反馈退回本人重做。判定权在报单人，二线不自判。"
         class="tip"
       />
       <el-alert
@@ -289,7 +228,7 @@ async function openDetail(row: TicketItem): Promise<void> {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="创建 / 提交时间" width="150">
+        <el-table-column label="提单时间" width="120">
           <template #default="{ row }">{{ formatTime(row.create_at) }}</template>
         </el-table-column>
         <el-table-column label="操作" width="300" fixed="right">
@@ -310,17 +249,6 @@ async function openDetail(row: TicketItem): Promise<void> {
             >
               错分退回
             </el-button>
-            <el-button v-if="row.status === 'replied'" link type="warning" @click="doSubmitReview(row)">
-              提交复核
-            </el-button>
-            <el-button
-              v-if="row.status === 'reviewing' || row.status === 'replied'"
-              link
-              type="primary"
-              @click="open(row)"
-            >
-              有效性回填
-            </el-button>
             <el-button link @click="openDetail(row)">详情</el-button>
             <span v-if="row.status === 'closed'" class="muted">已闭环</span>
           </template>
@@ -340,56 +268,6 @@ async function openDetail(row: TicketItem): Promise<void> {
       </div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="二线有效性回填" width="560px" destroy-on-close>
-      <el-skeleton v-if="detailLoading" :rows="4" animated />
-      <template v-else-if="detail">
-        <el-descriptions :column="2" border size="small" class="desc">
-          <el-descriptions-item label="工单号">{{ detail.ticket_no }}</el-descriptions-item>
-          <el-descriptions-item label="专业组">{{ detail.group_name }}</el-descriptions-item>
-          <el-descriptions-item label="标题" :span="2">{{ detail.title }}</el-descriptions-item>
-          <el-descriptions-item label="描述" :span="2">{{ detail.description || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="处理人">{{ detail.assignee_name ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="提单人">{{ detail.reporter_name ?? '—' }}</el-descriptions-item>
-        </el-descriptions>
-
-        <div class="reply-block">
-          <div class="reply-title">一线回复（按历史方案）</div>
-          <div class="reply-body">{{ lastReply || '（无回复记录）' }}</div>
-        </div>
-
-        <el-form label-width="90px">
-          <el-form-item label="处理结果">
-            <el-radio-group v-model="form.effective">
-              <el-radio :value="true">有效，问题已解决</el-radio>
-              <el-radio :value="false">无效，需重新处理</el-radio>
-            </el-radio-group>
-          </el-form-item>
-          <el-form-item v-if="!form.effective" label="无效原因" required>
-            <el-select v-model="form.reason" placeholder="选择/填写原因" filterable allow-create style="width: 100%">
-              <el-option label="方案与现象不符" value="方案与现象不符" />
-              <el-option label="知识库缺文档" value="知识库缺文档" />
-              <el-option label="分组标错" value="分组标错" />
-              <el-option label="权限类误判" value="权限类误判" />
-              <el-option label="用户操作问题" value="用户操作问题" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="复核备注">
-            <el-input v-model="form.note" type="textarea" :rows="2" maxlength="500" placeholder="选填" />
-          </el-form-item>
-          <el-form-item label="FAQ 沉淀">
-            <el-checkbox v-model="form.faqCandidate" :disabled="!form.effective">
-              建议沉淀为 FAQ 候选（有效时才可勾选）
-            </el-checkbox>
-          </el-form-item>
-        </el-form>
-      </template>
-
-      <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">提交并关闭工单</el-button>
-      </template>
-    </el-dialog>
-
     <!-- 待二线处理：填写回复 -->
     <el-dialog v-model="handleVisible" title="填写处理 / 回复方案" width="560px" destroy-on-close>
       <div v-if="handleRow" class="handle-head">
@@ -400,7 +278,7 @@ async function openDetail(row: TicketItem): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="写明实际处理方案或按历史方案回复。提交后到「已回复待提交」点「提交复核」，才会进入有效性回填。"
+        title="写明实际处理方案或按历史方案回复。提交后工单直接进入「待报单人确认」，由报单人验收。"
         class="tip"
       />
       <el-input
