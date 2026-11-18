@@ -32,6 +32,8 @@ const ACTION_LABEL: Record<string, string> = {
 
 const userStore = useUserStore()
 const isSecondLine = computed(() => userStore.profile?.role_code === 'secondline')
+// 二线各管一类：列表固定按负责类别过滤（服务端也会强制，这里让界面与权限一致）
+const ownGroup = computed(() => userStore.profile?.expert_group ?? undefined)
 
 // 默认看「待二线处理」：分派后立刻有数据，不再让人对着空的待复核列表怀疑人生。
 const filters = reactive({ status: 'assigned' as string, keyword: '' })
@@ -42,7 +44,8 @@ const { page, pageSize, total, rows, loading, load, reset } = usePagination<Tick
     page_size: size,
     status: filters.status || undefined,
     keyword: filters.keyword || undefined,
-    // 二线只看自己名下的待处理单；复核队列仍看全部（团队共享复核权）
+    // 二线只看自己负责类别的单（服务端强制锁组）；待处理队列再叠加归属人过滤。
+    group_code: isSecondLine.value ? ownGroup.value : undefined,
     assignee_id: isSecondLine.value && filters.status === 'assigned' ? userStore.profile?.id : undefined,
   }),
 )
@@ -244,6 +247,14 @@ async function openDetail(row: TicketItem): Promise<void> {
         :closable="false"
         show-icon
         title="流程：分派后先进入「待二线处理」→ 处理人填写回复 → 点「提交复核」才会进入「待复核」→ 二线做有效性回填。系统不自动判定有效，无效必须写明原因。"
+        class="tip"
+      />
+      <el-alert
+        v-if="isSecondLine"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="`当前账号只负责「${userStore.profile?.expert_group_name ?? '本类别'}」专业组，其他专家的工单不可见、不可处理。`"
         class="tip"
       />
 
@@ -478,7 +489,11 @@ async function openDetail(row: TicketItem): Promise<void> {
             placement="top"
           >
             <b>{{ ACTION_LABEL[e.action] ?? e.action }}</b>
-            <span class="muted"> · {{ e.operator_name ?? '系统' }}</span>
+            <div v-if="e.payload?.operator_name || e.payload?.assignee_name" class="event-payload-row">
+              <span v-if="e.payload.operator_name">操作人：{{ e.payload.operator_name }}</span>
+              <span v-if="e.payload.assignee_name">处理人：{{ e.payload.assignee_name }}</span>
+            </div>
+            <span v-else class="muted"> · {{ e.operator_name ?? '系统' }}</span>
             <div v-if="e.summary" class="event-summary">{{ e.summary }}</div>
           </el-timeline-item>
         </el-timeline>
@@ -543,6 +558,15 @@ async function openDetail(row: TicketItem): Promise<void> {
   font-size: 12px;
   color: var(--sd-text-sub);
   line-height: 1.6;
+  margin-top: 2px;
+}
+
+.event-payload-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--sd-text-sub);
   margin-top: 2px;
 }
 </style>

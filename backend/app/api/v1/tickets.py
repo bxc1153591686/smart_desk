@@ -57,7 +57,7 @@ CanRedirect = Annotated[
 @router.get("", summary="工单分页列表")
 async def list_tickets(
     db: DbSession,
-    _: CanView,
+    user: CanView,
     page: PageDep,
     status: Annotated[str | None, Query(description="pending/assigned/…")] = None,
     group_code: Annotated[str | None, Query(description="专业组编码")] = None,
@@ -71,6 +71,7 @@ async def list_tickets(
     redirected: Annotated[int | None, Query(ge=0, le=1, description="只看/排除错分退回单")] = None,
 ) -> ApiResponse[PageResult[TicketOut]]:
     items, total = await TicketService(db).list_tickets(
+        viewer=user,
         offset=page.offset,
         limit=page.limit,
         status=status,

@@ -70,6 +70,9 @@ class CurrentUser:
     name: str
     role_code: str
     perms: frozenset[str]
+    # 二线负责的专业组（desk/network/app/account/hardware）。分派/处理时按此隔离：
+    # 二线只能处理本组工单，避免各管一类的设计在接口层被绕过。
+    expert_group: str | None = None
 
     def has(self, code: str) -> bool:
         # admin 直通：后续新增权限码时不会把管理员自己锁在门外
@@ -86,9 +89,14 @@ async def get_current_user(
     payload = decode_token(cred.credentials, expected="access")
     user_id = int(payload["sub"])
 
-    # 只查状态，不查角色：角色变更要走重新登录，这里查了反而会让矩阵改动"半生效"
+    # 只查状态，不查角色：角色变更要走重新登录，这里查了反而会让矩阵改动"半生效"。
+    # expert_group 与状态同查（同一行、零额外查询），用于二线按组隔离。
     row = (
-        await db.execute(select(SysUser.status, SysUser.is_deleted).where(SysUser.id == user_id))
+        await db.execute(
+            select(SysUser.status, SysUser.is_deleted, SysUser.expert_group).where(
+                SysUser.id == user_id
+            )
+        )
     ).first()
     if row is None or row.is_deleted == 1:
         raise BizException(ErrorCode.USER_NOT_FOUND, "用户不存在或已删除", 401)
@@ -101,6 +109,7 @@ async def get_current_user(
         name=payload.get("name", ""),
         role_code=payload.get("role", ""),
         perms=frozenset(payload.get("perms") or ()),
+        expert_group=row.expert_group,
     )
 
 

@@ -6,6 +6,7 @@ import { systemApi } from '@/api/system'
 import { ticketApi, type Assignee, type BatchItem, type RecommendResult, type TicketDetail, type TicketImportCheck, type TicketImportResult, type TicketItem, type TicketStats } from '@/api/ticket'
 import type { DictItem } from '@/api/types'
 import { usePagination } from '@/composables/usePagination'
+import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 
 const STATUS_LABEL: Record<string, string> = {
@@ -39,6 +40,10 @@ const ACTION_LABEL: Record<string, string> = {
   batch_merge: '并入批次',
   close: '关闭',
 }
+
+const userStore = useUserStore()
+// 操作人 = 执行分派的当前登录用户（只读展示，不含在表单里）
+const operatorName = computed(() => userStore.profile?.name ?? userStore.profile?.username ?? '当前用户')
 
 const stats = ref<TicketStats>({ pending: 0, permission_pending: 0, candidate_batches: 0, reviewing: 0 })
 const groups = ref<DictItem[]>([])
@@ -101,34 +106,38 @@ const current = ref<TicketItem | null>(null)
 const targetAssignee = ref<number | undefined>(undefined)
 const adoptNote = ref('')
 const adopting = ref(false)
+// AI 建议只是参考：专业组默认取建议值，但一线可自行改。所有候选人都跟着这个组走。
+const selectedGroup = ref<string | undefined>(undefined)
 
-// 二线按工单专业组过滤：让"一类一专家"落到实处，减少派错人。
-// 权限类单只允许二线；普通单保留全部角色可选（一线/主管也可处理）。
-const recommendGroup = computed(() => recommendation.value?.group_code ?? current.value?.group_code)
+// 处理人一律是二线专家，且按「当前选定专业组」过滤——一线是分派操作人，不当处理人。
+// 五类各管一类：改组后可选专家立即跟着换，AI 判错时一线可自行纠正。
+// 未绑定组别的二线历史账号也列出，避免老账号完全无法被指派。
 const availableAssignees = computed(() => {
-  if (recommendation.value?.is_permission) {
-    return secondLineOnly.value.filter(
-      (a) => !a.expert_group || a.expert_group === recommendGroup.value,
-    )
-  }
-  return assignees.value.filter(
-    (a) =>
-      a.role_code !== 'secondline' ||
-      !a.expert_group ||
-      a.expert_group === recommendGroup.value,
-  )
+  const group = selectedGroup.value
+  return secondLineOnly.value.filter((a) => !a.expert_group || a.expert_group === group)
 })
+
+// 一线手动点候选分组 / 改下拉时切换，并清掉不属于新组的处理人。
+function selectGroup(code: string | undefined): void {
+  selectedGroup.value = code
+  if (targetAssignee.value && !availableAssignees.value.some((a) => a.id === targetAssignee.value)) {
+    targetAssignee.value = undefined
+  }
+}
 
 async function openRecommend(row: TicketItem): Promise<void> {
   current.value = row
   recommendation.value = null
   targetAssignee.value = undefined
   adoptNote.value = ''
+  // 默认采纳 AI 建议组，但只是默认值——用户可随时改（建议不再是强制结论）
+  selectedGroup.value = row.group_code
   drawerVisible.value = true
   recommendLoading.value = true
   try {
     const result = await ticketApi.recommend(row.id)
     recommendation.value = result
+    if (result.group_code) selectedGroup.value = result.group_code
     // 权限类单预选本组二线：一线点不下去，主管也要少点一次
     const groupSecondLine = availableAssignees.value.filter((a) => a.role_code === 'secondline')
     if (result.is_permission && groupSecondLine.length === 1) {
@@ -147,11 +156,12 @@ async function adopt(): Promise<void> {
   }
   adopting.value = true
   try {
+    const changedGroup = !!selectedGroup.value && selectedGroup.value !== current.value.group_code
     await ticketApi.adopt(current.value.id, {
       assignee_id: targetAssignee.value,
-      group_code: recommendation.value?.group_code ?? undefined,
+      group_code: selectedGroup.value ?? undefined,
       action: current.value.status === 'pending' ? 'adopt' : 'reassign',
-      note: adoptNote.value || undefined,
+      note: adoptNote.value || (changedGroup ? '一线判定 AI 建议分组有误，已自行改组分派' : undefined),
     })
     ElMessage.success('已分派，二线可在「二线复核 → 待二线处理」看到')
     drawerVisible.value = false
@@ -629,18 +639,27 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
             class="rec-alert"
           />
           <div class="rec-meta">
-            <span>建议分组：<b>{{ recommendation.group_name ?? '无匹配' }}</b></span>
+            <span>AI 建议分组：<b>{{ recommendation.group_name ?? '无匹配' }}</b></span>
             <span>置信度：<b>{{ recommendation.confidence }}%</b></span>
             <span class="muted">规则基线 rules-v1（阶段二替换为混合检索）</span>
           </div>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="AI 建议仅供参考，并非百分百正确。若判断分组或处理人不当，可直接修改，按你的判断分派。"
+            class="rec-alert"
+          />
 
-          <div class="block-title">候选分组</div>
+          <div class="block-title">候选分组（点击选用）</div>
           <div class="cand-list">
             <el-tag
               v-for="c in recommendation.candidates"
               :key="c.group_code"
-              :type="c.group_code === recommendation.group_code ? 'primary' : 'info'"
+              :type="c.group_code === selectedGroup ? 'primary' : 'info'"
               effect="plain"
+              class="cand-clickable"
+              @click="selectGroup(c.group_code)"
             >
               {{ c.group_name }} · {{ c.score }} 分
             </el-tag>
@@ -659,7 +678,22 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
 
           <el-divider />
 
-          <el-form label-width="80px">
+          <el-form label-width="88px">
+            <el-form-item label="操作人">
+              <el-input :model-value="operatorName" readonly class="operator-input" />
+              <div class="form-hint">操作人是执行本次分派的当前登录账号，系统自动记录</div>
+            </el-form-item>
+            <el-form-item label="专业组">
+              <el-select
+                :model-value="selectedGroup"
+                placeholder="选择专业组"
+                style="width: 100%"
+                @update:model-value="selectGroup"
+              >
+                <el-option v-for="g in groups" :key="g.dict_key" :label="g.dict_value" :value="g.dict_key" />
+              </el-select>
+              <div class="form-hint">默认取 AI 建议组；一线判断不准可自行改选，处理人列表随之更新</div>
+            </el-form-item>
             <el-form-item label="处理人">
               <el-select v-model="targetAssignee" placeholder="选择处理人" style="width: 100%">
                 <el-option
@@ -684,7 +718,7 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
       <template #footer>
         <el-button @click="drawerVisible = false">取消</el-button>
         <el-button type="primary" :loading="adopting" :disabled="!current" @click="adopt">
-          {{ current?.status === 'pending' ? '采纳并分派' : '改派' }}
+          {{ current?.status === 'pending' ? '确认分派' : '确认改派' }}
         </el-button>
       </template>
     </el-drawer>
@@ -718,12 +752,17 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
           >
             <div class="event-head">
               <b>{{ ACTION_LABEL[e.action] ?? e.action }}</b>
-              <span class="muted"> · {{ e.operator_name ?? '系统' }}</span>
             </div>
             <div v-if="e.payload" class="event-payload">
+              <span v-if="e.payload.operator_name">操作人：{{ e.payload.operator_name }}</span>
+              <span v-if="e.payload.assignee_name">处理人：{{ e.payload.assignee_name }}</span>
+              <span v-else-if="!e.payload.operator_name && e.operator_name">操作人：{{ e.operator_name }}</span>
               <span v-if="e.payload.from">状态：{{ STATUS_LABEL[String(e.payload.from)] }} → {{ STATUS_LABEL[String(e.payload.to)] }}</span>
               <span v-if="e.payload.effective !== undefined">有效性：{{ e.payload.effective ? '有效' : '无效' }}</span>
               <span v-if="e.payload.reason">原因：{{ e.payload.reason }}</span>
+            </div>
+            <div v-if="!e.payload && e.operator_name" class="event-payload">
+              <span>操作人：{{ e.operator_name }}</span>
             </div>
             <div v-if="e.summary" class="event-summary">{{ e.summary }}</div>
           </el-timeline-item>
@@ -1051,6 +1090,14 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
   flex-wrap: wrap;
 }
 
+.cand-clickable {
+  cursor: pointer;
+}
+
+.operator-input :deep(.el-input__wrapper) {
+  background-color: var(--sd-bg);
+}
+
 .history-item {
   border-left: 3px solid var(--sd-primary-weak);
   padding: 6px 10px;
@@ -1081,6 +1128,13 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
 
 .form-tip {
   color: var(--sd-danger);
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 4px;
+}
+
+.form-hint {
+  color: var(--sd-text-sub);
   font-size: 12px;
   line-height: 1.6;
   margin-top: 4px;

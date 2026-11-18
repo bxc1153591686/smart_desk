@@ -105,8 +105,12 @@ class TicketService:
 
     # ------------------------------------------------------------------ 查询
     async def list_tickets(
-        self, *, offset: int, limit: int, **filters
+        self, *, offset: int, limit: int, viewer: CurrentUser | None = None, **filters
     ) -> tuple[list[TicketOut], int]:
+        # 二线按负责类别隔离：无论前端传什么 group_code，服务端都强制锁定为自己的组。
+        # 五个二线各管一类，不能靠前端自觉——否则网络通信专家能看到/处理桌面终端的单。
+        if viewer is not None and viewer.role_code == SECOND_LINE_ROLE and viewer.expert_group:
+            filters["group_code"] = viewer.expert_group
         rows, total = await self.repo.list_page(offset=offset, limit=limit, **filters)
         groups = await self._group_map()
         names = await self._names(rows)
@@ -444,23 +448,44 @@ class TicketService:
             await self._ensure_group(data.group_code)
             ticket.group_code = data.group_code
 
+        # 二线各管一类：指派给二线时，其负责类别必须匹配工单最终专业组。
+        # 前端下拉已按组过滤，这里再兜底一次接口直调（否则能把桌面单派给网络专家）。
+        if (
+            assignee_role is not None
+            and assignee_role.code == SECOND_LINE_ROLE
+            and assignee.expert_group
+            and assignee.expert_group != ticket.group_code
+        ):
+            raise BizException(
+                ErrorCode.PARAM_INVALID,
+                f"该工程师负责的类别与工单专业组（{ticket.group_code}）不符，不能指派",
+            )
+
         from_status = ticket.status
         ticket.assignee_id = assignee.id
         ticket.status = "assigned"
 
         action = "reassign" if (data.action == "reassign" or from_status == "assigned") else "adopt"
+        # 操作人 ≠ 处理人：操作人是当前登录的派单人（operator_name 快照），
+        # 处理人是被指派的工程师。summary 与 payload 都显式带上两者，前端时间线据此展示。
+        operator_label = mask_name(user.name) or user.username
+        assignee_label = mask_name(assignee.name) or assignee.username
+        base_summary = f"{operator_label} 指派给 {assignee_label}"
         self.repo.add_event(
             BizTicketEvent(
                 ticket_id=ticket.id,
                 action=action,
                 operator_id=user.id,
                 operator_name=self._raw_name(user),
-                summary=data.note or f"指派给 {mask_name(assignee.name)}",
+                summary=f"{base_summary}；{data.note}" if data.note else base_summary,
                 payload={
                     "from": from_status,
                     "to": "assigned",
                     "group_code": ticket.group_code,
+                    "operator_id": user.id,
+                    "operator_name": operator_label,
                     "assignee_id": assignee.id,
+                    "assignee_name": assignee_label,
                     "is_permission": ticket.is_permission,
                 },
             )
@@ -495,6 +520,7 @@ class TicketService:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"assigned"}, "错分退回")
         self._guard_assignee(ticket, user, "错分退回")
+        self._guard_expert_group(ticket, user, "错分退回")
         if ticket.is_permission == 1:
             raise BizException(
                 ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
@@ -542,6 +568,7 @@ class TicketService:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"assigned"}, "开始处理")
         self._guard_assignee(ticket, user, "开始处理")
+        self._guard_expert_group(ticket, user, "开始处理")
         self._transition(ticket, "processing", "start", user, "开始处理")
         await op_log_service.record(
             self.db,
@@ -560,6 +587,7 @@ class TicketService:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"assigned", "processing"}, "回复")
         self._guard_assignee(ticket, user, "回复")
+        self._guard_expert_group(ticket, user, "回复")
         # 回复内容进事件而不进工单表：回复可以多次修订，工单表只保留最终状态
         self._transition(ticket, "replied", "reply", user, data.content)
         await op_log_service.record(
@@ -577,6 +605,7 @@ class TicketService:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"replied"}, "提交复核")
         self._guard_assignee(ticket, user, "提交复核")
+        self._guard_expert_group(ticket, user, "提交复核")
         self._transition(ticket, "reviewing", "submit_review", user, "提交二线复核")
         await op_log_service.record(
             self.db,
@@ -594,6 +623,9 @@ class TicketService:
     ) -> TicketOut:
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"reviewing", "replied"}, "回填有效性")
+        # 此前这里没有归属校验：任何二线都能直接 POST 关闭别人的单。补上两道闸。
+        self._guard_assignee(ticket, user, "回填有效性")
+        self._guard_expert_group(ticket, user, "回填有效性")
         if not data.effective and not (data.reason or "").strip():
             # 无效必须写原因：这是 badcase 分类的输入，缺原因等于这条数据废了
             raise BizException(ErrorCode.PARAM_INVALID, "判定无效时必须填写原因")
@@ -822,6 +854,26 @@ class TicketService:
             raise BizException(
                 ErrorCode.FORBIDDEN,
                 f"该工单指派给其他工程师，不能{action}",
+                403,
+            )
+
+    def _guard_expert_group(self, ticket: BizTicket, user: CurrentUser, action: str) -> None:
+        """二线只能处理自己负责类别（expert_group）的工单。
+
+        五个二线各管一类。列表已按组过滤（前端看不到别组），这里再拦一层接口直调：
+        即便有人拿到别组工单 id，直接 POST 处理接口也会被拒。用 getattr 是因为
+        部分单测用 SimpleNamespace 只构造 assignee_id，没有 group_code。
+        未绑定组别的二线（历史账号）不拦，避免老账号被完全锁死。
+        """
+        if user.role_code != SECOND_LINE_ROLE or not user.expert_group:
+            return
+        ticket_group = getattr(ticket, "group_code", None)
+        # ticket_group 为空说明桩对象没带组别（旧测试用），无信息可判则放行；
+        # 线上 BizTicket 一定有 group_code，正常工单的跨组会被拦住。
+        if ticket_group is not None and ticket_group != user.expert_group:
+            raise BizException(
+                ErrorCode.FORBIDDEN,
+                f"该工单属于其他专业组，不在你负责的类别，不能{action}",
                 403,
             )
 
