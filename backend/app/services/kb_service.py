@@ -32,9 +32,10 @@ from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.rag import RagChunk, RagDocument
-from app.rag import bm25, loader, reranker, retriever
+from app.rag import bm25, graph, loader, modules, reranker, retriever
 from app.rag.chunker import chunk_text
 from app.rag.embedder import get_embedder
+from app.rag.graph import GraphHit
 from app.rag.retriever import Candidate
 from app.rag.vector_store import get_vector_store
 from app.repositories.kb_repo import KbRepository
@@ -204,6 +205,7 @@ class KbService:
         await self.db.commit()
         # 关键词索引跟着片段走：写成功就失效，下次检索按新 fingerprint 重建
         bm25.invalidate()
+        graph.invalidate()
         # create_at 是服务端默认值，INSERT 后未加载；异步会话惰性加载会抛 MissingGreenlet
         await self.db.refresh(doc)
         names = await self.users.names_by_ids([user.id])
@@ -305,6 +307,7 @@ class KbService:
         )
         await self.db.commit()
         bm25.invalidate()
+        graph.invalidate()
         await self.db.refresh(doc)
         names = await self.users.names_by_ids([doc.owner_id] if doc.owner_id else [])
         return await self._to_out(doc, names.get(doc.owner_id or 0))
@@ -327,6 +330,7 @@ class KbService:
         )
         await self.db.commit()
         bm25.invalidate()
+        graph.invalidate()
         # 原始文件保留：软删除要可追溯，误删后还能拿文件重建；空间由运维脚本清理
 
     # ------------------------------------------------------------------ 检索
@@ -338,15 +342,21 @@ class KbService:
         *,
         mode: str | None = None,
         extra_queries: list[str] | None = None,
+        graph: bool | None = None,
+        expanded: bool = False,
     ) -> KbSearchOut:
-        """检索：向量召回 → （可选）BM25 召回 → RRF 融合 → （可选）重排。
+        """检索：向量召回 → （可选）BM25 / 图召回 → RRF 融合 → （可选）重排。
 
         `extra_queries` 是改写后的问句（多轮消解 / 同义扩写）。它们**不替换**原问句，
         而是一起检索后按片段取最高余弦合并：原问句永远是一路，避免改写把问题带偏后
         连正确答案都召回不到。
+
+        `graph` 控制图检索第三路：None 用配置默认，False 显式关闭（用于开关对比）。
+        `expanded` 标记本次是否做了同义扩写，只为模块清单展示，不改检索行为。
         """
         started = time.perf_counter()
         mode = mode or settings.rag_mode
+        graph_on = settings.rag_graph_enabled if graph is None else graph
         queries = [query, *(q for q in (extra_queries or []) if q and q != query)]
         pool = min(50, max(top_k, top_k * max(1, settings.rag_candidate_factor)))
         where = {"document_id": {"$in": document_ids}} if document_ids else None
@@ -383,9 +393,44 @@ class KbService:
                     if candidates[cid].vec_score == 0.0:
                         candidates[cid].vec_score = sims.get(f"ch{cid}", 0.0)
 
+        # ---- 第三路：GraphRAG 图检索（与向量/BM25 独立的一路）----
+        graph_order: list[int] = []
+        graph_hits_map: dict[int, GraphHit] = {}
+        graph_backend = "off"
+        # 图检索进融合的口径：只取前 N 条、权重低于主召回（见 config 的 graph_rrf_weight）。
+        # 换成"只注入图独有片段"会更干净，但也会把 2 跳的价值一起关掉——2 跳片段通常同时
+        # 被向量命中，按"独有"过滤等于永远不注入。所以保留重合片段做"一致性加权"，
+        # 靠降权 + 限量保证它顶不掉向量+BM25 都认的片段（回归测试见 test_retrieval）。
+        graph_inject: list[int] = []
+        if graph_on:
+            graph_order, graph_hits_map, graph_backend = await self._graph_recall(
+                queries, pool, document_ids, candidates, notes
+            )
+            graph_inject = graph_order[: max(0, settings.graph_max_inject)]
+            if graph_inject:
+                # 图召回没参与向量检索，阈值口径要统一：补算余弦（只算真要注入的那几条）
+                missing = [f"ch{cid}" for cid in graph_inject if candidates[cid].vec_score == 0.0]
+                sims = await self.vectors.similarities(vectors[0], missing) if missing else {}
+                for cid in graph_inject:
+                    if candidates[cid].vec_score == 0.0:
+                        candidates[cid].vec_score = sims.get(f"ch{cid}", 0.0)
+
         # ---- 融合排序 ----
-        orders = [vec_order] if mode == "vector" else [vec_order, bm25_order]
-        fused = retriever.rrf([o for o in orders if o])
+        orders: list[list[int]] = []
+        weights: list[float] = []
+        if vec_order:
+            orders.append(vec_order)
+            weights.append(1.0)
+        if mode != "vector" and bm25_order:
+            orders.append(bm25_order)
+            weights.append(1.0)
+        if graph_inject:
+            orders.append(graph_inject)
+            weights.append(settings.graph_rrf_weight)
+        if not orders:
+            orders = [vec_order]
+            weights = [1.0]
+        fused = retriever.rrf(orders, weights=weights)
         for cid, score in fused.items():
             candidates[cid].rank_score = round(score, 6)
 
@@ -434,6 +479,7 @@ class KbService:
             doc = docs_map.get(row.document_id)
             if doc is None:
                 continue
+            ghit = graph_hits_map.get(cand.chunk_id)
             items.append(
                 KbSearchHit(
                     chunk_id=row.id,
@@ -448,12 +494,26 @@ class KbService:
                     rank_score=cand.rank_score,
                     rerank_score=cand.rerank_score,
                     matched_by=sorted(cand.matched_by),
+                    graph_score=ghit.score if ghit else None,
+                    graph_hops=ghit.hops if ghit else None,
+                    graph_via=ghit.via if ghit else [],
                 )
             )
 
         if not items:
             # 检索无结果 ≠ 模型失败：前者是正常业务结果（资料未覆盖），必须分开反馈（R-07）
             notes.append("知识库中没有匹配内容；这属于资料未覆盖，不代表检索服务异常")
+
+        # 本次改写/扩写是否真实发生：expanded 由调用方标记，rewritten 看是否有额外问句
+        rewritten = len(queries) > 1 and bool(extra_queries)
+        manifest = modules.build_module_manifest(
+            mode=mode,
+            rewritten=rewritten,
+            expanded=expanded,
+            graph_backend=graph_backend,
+            rerank=rerank_model,
+            top_k=top_k,
+        )
 
         return KbSearchOut(
             query=query,
@@ -465,6 +525,8 @@ class KbService:
             embedding=self.embedder.name,
             rerank=rerank_model,
             note="；".join(notes) or None,
+            graph_backend=graph_backend,
+            modules=manifest,
         )
 
     async def _bm25_recall(
@@ -516,6 +578,60 @@ class KbService:
             allowed = {r.id for r in rows if r.document_id in set(document_ids)}
             order = [cid for cid in order if cid in allowed]
         return order
+
+    async def _graph_recall(
+        self,
+        queries: list[str],
+        pool: int,
+        document_ids: list[int] | None,
+        candidates: dict[int, Candidate],
+        notes: list[str],
+    ) -> tuple[list[int], dict[int, GraphHit], str]:
+        """图检索召回：返回 (有序 chunk_id, 图证据映射, 后端名)。
+
+        任何异常都只记 note 并降级，绝不打断问答主链路——图检索是增强项，
+        不是依赖；Neo4j 挂了、实体没抽到，向量检索仍要能正常回答。
+        """
+        try:
+            fingerprint = await self.repo.chunk_fingerprint()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("读取分块指纹失败，跳过图检索：%s", exc)
+            notes.append("图检索不可用，本次仅用向量/关键词召回")
+            return [], {}, "off"
+        if fingerprint[0] == 0:
+            return [], {}, "off"
+
+        store = graph.get_graph_store()
+        if store.fingerprint != fingerprint:
+            rows = await self.repo.all_chunks_with_doc()
+            store.build(rows, fingerprint)
+
+        try:
+            hits = store.search(queries, pool)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("图检索查询失败，降级：%s", exc)
+            notes.append("图检索查询失败，本次仅用向量/关键词召回")
+            return [], {}, "off"
+
+        hits_map: dict[int, GraphHit] = {}
+        order: list[int] = []
+        for hit in hits:
+            cand = candidates.setdefault(hit.chunk_id, Candidate(chunk_id=hit.chunk_id))
+            cand.graph_score = hit.score
+            cand.add_match("graph")
+            hits_map[hit.chunk_id] = hit
+            order.append(hit.chunk_id)
+        order = list(dict.fromkeys(order))
+
+        if document_ids and order:
+            rows = await self.repo.chunks_by_ids(order)
+            allowed = {r.id for r in rows if r.document_id in set(document_ids)}
+            order = [cid for cid in order if cid in allowed]
+            hits_map = {cid: h for cid, h in hits_map.items() if cid in allowed}
+
+        if order and store.backend == "memory" and settings.neo4j_uri:
+            notes.append("Neo4j 未连接，图检索使用内存图后端")
+        return order, hits_map, store.backend
 
     # ------------------------------------------------------------------ 统计
     async def stats(self) -> KbStatsOut:

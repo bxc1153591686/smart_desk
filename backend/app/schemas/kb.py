@@ -70,7 +70,24 @@ class KbSearchHit(BaseModel):
     bm25_score: float | None = Field(default=None, description="BM25 关键词分，仅本查询内可比")
     rank_score: float = Field(default=0, description="融合（RRF）或重排分，仅用于排序")
     rerank_score: float | None = Field(default=None, description="重排相关性分")
-    matched_by: list[str] = Field(default_factory=list, description="命中来源：vector / bm25")
+    matched_by: list[str] = Field(
+        default_factory=list, description="命中来源：vector / bm25 / graph"
+    )
+    graph_score: float | None = Field(default=None, description="图检索得分，仅本路内部可比")
+    graph_hops: int | None = Field(default=None, description="图命中跳数：1=实体直连，2=共现扩展")
+    graph_via: list[str] = Field(
+        default_factory=list, description="图命中的实体路径，解释为什么捞到它"
+    )
+
+
+class RagModuleState(BaseModel):
+    """本次检索实际启用的一个 RAG 模块（ModularRAG 策略清单的一行）。"""
+
+    key: str = Field(description="模块标识，如 query_rewrite / vector / graph / rerank")
+    name: str = Field(description="模块中文名")
+    stage: str = Field(description="检索前 / 检索中 / 检索后 / 进阶")
+    enabled: bool = Field(description="本次是否启用")
+    detail: str = Field(default="", description="本次实际参数，如模型名、阈值、跳数")
 
 
 class KbSearchOut(BaseModel):
@@ -83,6 +100,12 @@ class KbSearchOut(BaseModel):
     embedding: str = Field(description="本次使用的向量模型，换模型结论不可比")
     rerank: str | None = Field(default=None, description="重排模型；None 表示未重排")
     note: str | None = Field(default=None, description="无结果或降级时的说明，与调用失败区分")
+    graph_backend: str = Field(
+        default="off", description="图检索后端：neo4j / memory / off（未启用）"
+    )
+    modules: list[RagModuleState] = Field(
+        default_factory=list, description="本次启用的 RAG 模块清单，前端显式展示"
+    )
 
 
 class KbReindexIn(BaseModel):

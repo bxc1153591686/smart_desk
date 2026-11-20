@@ -65,6 +65,23 @@ class TestRrf:
         # 两路名次相同则得分相同：RRF 只看名次，量纲不同的分数不会被直接相加
         assert list(retriever.rrf([[7]]).values()) == list(retriever.rrf([[9]]).values())
 
+    def test_weight_lowers_the_route(self):
+        plain = retriever.rrf([[1, 2], [3, 4]])
+        weighted = retriever.rrf([[1, 2], [3, 4]], weights=[1.0, 0.5])
+        assert weighted[3] == plain[3] / 2
+
+    def test_graph_route_cannot_outrank_agreed_hits(self):
+        """回归：图检索只补位，不能把向量+BM25 都命中的片段挤下去。
+
+        线上实测过一次：图检索单独上榜的片段以等权进 RRF，把「多因素认证」挤出 top5，
+        回答从"检查手机时间…"退化成"资料未覆盖"。这里把"两路都认 > 图独有"钉住。
+        """
+        vec = [74, 55, 56]
+        bm25 = [74, 47]
+        graph_only = [13, 96]
+        fused = retriever.rrf([vec, bm25, graph_only], weights=[1.0, 1.0, 0.5])
+        assert fused[74] > fused[13], "两路都命中的片段必须高于只有图命中的片段"
+
 
 class TestOrderByRank:
     def test_cosine_gap_beats_tiny_rerank_gap(self):

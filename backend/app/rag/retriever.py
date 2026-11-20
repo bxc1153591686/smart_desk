@@ -35,22 +35,33 @@ class Candidate:
     bm25_score: float = 0.0  # 最高 BM25 分，仅用于展示与排查
     rank_score: float = 0.0  # RRF 融合分，仅用于排序
     rerank_score: float | None = None
-    matched_by: set[str] = field(default_factory=set)  # {"vector"} / {"bm25"} / 两者
+    graph_score: float | None = None  # 图检索得分，仅本路内部可比，不进阈值判断
+    matched_by: set[str] = field(default_factory=set)  # {"vector"} / {"bm25"} / {"graph"}
 
     def add_match(self, source: str) -> None:
         self.matched_by.add(source)
 
 
-def rrf(lists: list[list[int]], k: int = RRF_K) -> dict[int, float]:
-    """多路有序 id 列表 → RRF 分。同一路里的重复 id 只算第一次出现。"""
+def rrf(
+    lists: list[list[int]], k: int = RRF_K, weights: list[float] | None = None
+) -> dict[int, float]:
+    """多路有序 id 列表 → RRF 分。同一路里的重复 id 只算第一次出现。
+
+    `weights` 逐路给权重，缺省等权。为什么需要它：各路的名次口径不同，可信度也不同。
+    图检索的名次来自"实体共现有多密"，与"语义有多像"不是一回事；等权放进 RRF 时，
+    一条只被图捞到的片段足以把向量+关键词都认的片段挤出 top-k——实测过一次，
+    正确段落被挤出后回答从"检查手机时间…"退化成"资料未覆盖"。图检索是增强项，
+    权重必须低于主召回，见 KbService.search 的融合段。
+    """
     scores: dict[int, float] = {}
-    for ids in lists:
+    for idx, ids in enumerate(lists):
+        weight = 1.0 if not weights else (weights[idx] if idx < len(weights) else 1.0)
         seen: set[int] = set()
         for rank, chunk_id in enumerate(ids, start=1):
             if chunk_id in seen:
                 continue
             seen.add(chunk_id)
-            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + rank)
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + weight * (1.0 / (k + rank))
     return scores
 
 

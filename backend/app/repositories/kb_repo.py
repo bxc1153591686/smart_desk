@@ -136,6 +136,17 @@ class KbRepository:
         rows = await self.db.execute(select(RagChunk.id, RagChunk.content))
         return [(int(cid), content or "") for cid, content in rows.all()]
 
+    async def all_chunks_with_doc(self) -> list[tuple[int, int, str]]:
+        """图检索建图用：(chunk_id, document_id, content)。
+
+        与 BM25 的 all_chunks_for_index 分开：图需要 document_id 来连 NEXT 边，
+        但同样只取三列、不实例化 ORM。
+        """
+        rows = await self.db.execute(
+            select(RagChunk.id, RagChunk.document_id, RagChunk.content)
+        )
+        return [(int(cid), int(doc), content or "") for cid, doc, content in rows.all()]
+
     async def count_chunks(self) -> int:
         return (await self.db.execute(select(func.count()).select_from(RagChunk))).scalar_one()
 

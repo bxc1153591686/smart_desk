@@ -51,6 +51,18 @@ export interface KbSearchHit {
   score: number
   content: string
   citation: string
+  matched_by?: string[]
+  graph_score?: number | null
+  graph_hops?: number | null
+  graph_via?: string[]
+}
+
+export interface RagModuleState {
+  key: string
+  name: string
+  stage: string
+  enabled: boolean
+  detail: string
 }
 
 export interface KbSearchResult {
@@ -60,6 +72,8 @@ export interface KbSearchResult {
   took_ms: number
   embedding: string
   note: string | null
+  graph_backend?: string
+  modules?: RagModuleState[]
 }
 
 export interface KbStats {
