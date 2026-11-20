@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     # ---- 应用 ----
     app_env: Literal["dev", "test", "prod"] = "dev"
-    app_name: str = "智服台 SmartDesk"
+    app_name: str = "智枢 SmartDesk"
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     api_prefix: str = "/api/v1"
@@ -75,8 +75,12 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.2
     llm_max_tokens: int = 1024
     llm_timeout: float = 60.0
-    # 会话记忆：注入最近 K 轮原文；更早轮次只给一句"此前讨论过"摘要（见 chat_service）
-    memory_turns: int = 4
+    # 会话记忆：同一会话内持续记忆（问了就一直记着），直到新建会话；只按长度截断最早的部分。
+    # 1.6 万字符 ≈ 30 轮问答，够覆盖演示与真实坐席的一次完整会话；再长就只保留最近的，
+    # 把更早的提问折成一句提示（见 app/rag/memory.py）。
+    memory_max_chars: int = 16000
+    # 0 = 整会话记忆（默认）；>0 时退回"最近 K 轮"，仅用于演示对比或排查上下文过长
+    memory_turns: int = 0
     # 资料不足阈值：候选里最高的语义相似度低于该值即判定"资料未覆盖"，直接固定话术、不调模型。
     # 取值依据：S6 实测命中类 Top-1 为 0.64~0.75，资料外问题最高 0.44，取中间 0.52。
     # 注意这是**余弦相似度**口径：换排序方式不换口径，否则历史评估结果不可比。
@@ -95,6 +99,24 @@ class Settings(BaseSettings):
     rag_rerank_timeout: float = 8.0
     # 查询改写：多轮追问转独立问句（chat）＋ 同义扩写（评估/检索页可选开关）
     rag_rewrite_enabled: bool = True
+
+    # ---- GraphRAG（阶段二：知识图谱双路检索）----
+    # 默认开启：图检索作为向量/BM25 之外的第三路进 RRF，答辩可直接演示。
+    # 关掉后行为与补齐前完全一致，方便做"开/关图检索"的前后对比。
+    rag_graph_enabled: bool = True
+    graph_max_entities: int = 1500  # 图谱实体上限，长尾实体没有共现边可走，留着只占内存
+    graph_neighbours: int = 8  # 每个查询实体沿共现边扩展的邻居数
+    # 图检索在融合里的权重与注入上限：图的名次来自"共现密度"，与语义相似度不是同一量纲，
+    # 等权会顶掉向量+关键词都命中的片段（实测会把正确段落挤出 top5、回答退化成"资料未覆盖"）。
+    # 0.5 的权重 + 3 条上限：只补位、不改判。
+    graph_rrf_weight: float = 0.5
+    graph_max_inject: int = 3
+    graph_neighbour_chunks: int = 30  # 每个邻居实体最多带出的片段数
+    # Neo4j 可选：配了 URI 且装了 neo4j 驱动就走真实图库；否则内存图降级，
+    # 降级会在检索 note 里说明，不会假装用着 Neo4j。
+    neo4j_uri: str = ""
+    neo4j_user: str = "neo4j"
+    neo4j_password: str = ""
 
     # ---- LangSmith（APAC 端点缺一不可）----
     langsmith_tracing: bool = False
@@ -117,6 +139,13 @@ class Settings(BaseSettings):
     agent_max_tool_calls: int = 5
     # 单次运行的总超时（秒）：ReAct 循环里每步都有模型调用，没有总闸会拖到前端超时
     agent_timeout: float = 120.0
+
+    # ---- 第三方 API 只读工具（阶段三：出网集成，非自建数据源）----
+    # 园区天气：派外勤/上门单前看一眼目的地天气（暴雨、高温影响上门安排）。
+    # Open-Meteo 免费、无需 key，默认走它；换成内部气象网关只改 base 即可。
+    weather_api_base: str = "https://api.open-meteo.com/v1/forecast"
+    # 出网超时给得短：外部服务慢不能拖住分派，超时即按"不可用"降级，不影响推荐结论
+    weather_timeout: float = 4.0
 
     # ---- MCP（阶段二：把 ticket_query / faq_propose 拆成独立工具服务）----
     # inproc 进程内直调 / mcp 走 MCP 协议（不可用时自动降级为 inproc，并在结果里注明）
