@@ -108,7 +108,8 @@ cd backend && uv run alembic upgrade head        # 建 ai_agent_config、ai_exec
   知识问答（RAG）/ 周报分析（LangGraph）。架构、工具、确认点、流程图在
   `backend/app/agents/registry.py`——那是代码事实；`ai_agent_config` 只存启停、提示词、模型与温度，
   运营改提示词不发版，改架构必须发版。
-- **工具契约**：`rag_search` / `ticket_query` / `ticket_batch_group` / `faq_propose` / `builtin_stats`。
+- **工具契约**：`rag_search` / `ticket_query` / `ticket_batch_group` / `faq_propose` / `builtin_stats` /
+  `weather_query`（第三方 Open-Meteo 只读 API，出网超时即降级，不编造）。
   调用顺序是**工具归属 → 权限码 → 参数（含 reason）→ handler**：少一次校验就是越权。
   `reason` 必填——它不给人看，是让 trace 里每一步都带"为什么调这个工具"。
 - **写工具只产草稿**：`faq_propose` 返回 `need_confirm=true` 的草稿，不落库；落库只走 REST，
@@ -231,8 +232,11 @@ cd backend && uv run alembic upgrade head
 - **问答**：`POST /api/v1/chat/ask`。检索命中 → 组装上下文 → 模型只依据资料作答并标 `[n]`；
   候选里最高的余弦低于 `RAG_MIN_SCORE`（默认 0.52）直接固定话术，不调模型——"没有依据时
   不生成"比"生成了再标注不确定"更可控。
-- **会话记忆**：同一 `session_id` 注入最近 4 轮原文，更早轮次只注入一句摘要；新建会话清零。
-  刷新不丢（消息落 `ai_chat_message`，引用随消息存 JSON）。
+- **会话记忆**：**同一 `session_id` 内持续记忆**——问过的问答全部注入，一直追问就一直记得，
+  新建会话才清零；长度只做兜底（`MEMORY_MAX_CHARS` 默认 1.6 万字符 ≈ 30 轮），超了从最早处截断
+  并折成一句"此前还讨论过…"。刷新不丢（消息落 `ai_chat_message`，引用随消息存 JSON）。
+- **会话状态提问**：`上一个问题是什么` / `我问过哪些问题` / `你上一个回答是什么` 不检索、不调模型，
+  直接按历史作答（`app/rag/conversation.py`）——这类答案不在知识库里，走 RAG 必然答错。
 - **评估**：`POST /api/v1/eval/run` 串行跑用例（避开模型限流），K 与阈值随结果落库，
   换参数后的命中率不混算。同名运行自动加后缀，避免两批被汇总成一批。
 - 演示语料与用例同源构造，命中率 100% 只说明链路可用，不代表开放域效果；结论里必须

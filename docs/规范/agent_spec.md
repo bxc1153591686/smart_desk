@@ -3,7 +3,7 @@
 
 ## 5 个智能体（架构/定位/工具/确认点）
 | # | 名称 | 架构 | 定位 | 工具 | 确认点 |
-| 1 | 分派推荐 | ReAct | 推荐分组+相似历史方案摘要 | ticket_query(MCP)、rag_search、ticket_batch_group | 采纳/改派由一线点击 |
+| 1 | 分派推荐 | ReAct | 推荐分组+相似历史方案摘要 | ticket_query(MCP)、rag_search、ticket_batch_group、weather_query | 采纳/改派由一线点击 |
 | 2 | FAQ 候选整理 | Plan & Execute | 有效处理记录→FAQ 候选草稿 | rag_search、faq_propose(MCP,写) | 二线复核生效 |
 | 3 | 服务台总入口 | Router + Skill | 统一入口意图路由 | Skill：分派/知识问答/台账查询/周报（均可调 RAG） | Skill 内部确认点 |
 | 4 | 知识问答 | RAG 链路 | 引用可溯源、资料不足明说 | rag_search、rag_cite | 无（只读） |
@@ -18,6 +18,7 @@
 | rag_search | kb:chat | 只读 | query/top_k/filters/**reason**（必填，一句话说明为什么检索） | 进程内 |
 | ticket_query | ticket:query | 只读 | keyword/group/status/batch_id/limit/**reason** | MCP Server |
 | ticket_batch_group | ticket:query | 只读 | time_window/similarity_threshold/**reason** | 进程内 |
+| weather_query | ticket:query | 只读 | campus/**reason**（第三方 Open-Meteo 只读 API；超时/报错降级为"无天气信息"，不编造） | 进程内 |
 | faq_propose | faq:propose | 写·需确认 | title/content/source_event_ids/**reason** | MCP Server |
 - `reason` 为必填参数：它不是给用户看的，是让 LangSmith trace 里每一步都带"为什么调这个工具"，否则 trace 只有入参出参，面试问"这一步为什么选它"就答不上
 - MCP：mcp SDK 建 Server（FastMCP），LangChain MCP 客户端调用；须能说清 MCP 与 Function Calling 的区别（A-02）
