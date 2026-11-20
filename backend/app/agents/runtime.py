@@ -507,6 +507,7 @@ class AgentRuntime:
 
         from sqlalchemy import func, select
 
+        from app.models.faq import BizFaqCandidate, BizFaqVersion
         from app.models.ticket import BizTicket
         from app.services import ticket_rules
 
@@ -546,12 +547,12 @@ class AgentRuntime:
                 if rec.group_code and rec.group_code != group_code and rec.confidence >= 30:
                     key = f"{rec.group_code}→{group_code}"
                     misrouted[key] = misrouted.get(key, 0) + 1
-            # 待复核与权限类单量
-            reviewing = (
+            # 待报单员验收数（状态机里没有"待复核"，pending_confirm 才是待验收）
+            pending_confirm = (
                 await self.db.execute(
                     select(func.count())
                     .select_from(BizTicket)
-                    .where(*alive, BizTicket.status == "reviewing")
+                    .where(*alive, BizTicket.status == "pending_confirm")
                 )
             ).scalar_one()
             perm = (
@@ -561,14 +562,34 @@ class AgentRuntime:
                     .where(*alive, BizTicket.is_permission == 1)
                 )
             ).scalar_one()
-            sp.detail = f"疑似错分 {sum(misrouted.values())} 张，待复核 {reviewing} 张"
+            # FAQ 回流（提示词第 3 条要求，findings 必须真给数，否则模型只能编）：
+            # 本周新起草的候选数 + 本周生效的版本数。
+            faq_proposed = (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(BizFaqCandidate)
+                    .where(BizFaqCandidate.create_at >= since)
+                )
+            ).scalar_one()
+            faq_effective = (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(BizFaqVersion)
+                    .where(BizFaqVersion.effective_at >= since)
+                )
+            ).scalar_one()
+            sp.detail = (
+                f"疑似错分 {sum(misrouted.values())} 张，待验收 {pending_confirm} 张，"
+                f"FAQ 候选 {faq_proposed} / 生效 {faq_effective}"
+            )
 
         with trace.span("汇总", "node") as sp:
             findings = {
                 "stats": stats.data or {},
                 "misrouted": misrouted,
-                "reviewing": reviewing,
+                "pending_confirm": pending_confirm,
                 "permission": perm,
+                "faq": {"proposed": faq_proposed, "effective": faq_effective},
                 "window_days": days,
             }
             sp.detail = "汇总完成"

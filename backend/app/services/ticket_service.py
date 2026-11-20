@@ -1019,9 +1019,12 @@ class TicketService:
                         "权限类工单必须指派给二线工程师",
                     )
             for t in tickets:
-                if t.status == "pending":
+                if t.status == "pending" and assignee is not None:
+                    # 只合并、未选处理人时保持 pending，继续留在待分派队列。
+                    # 旧实现无论有无 assignee 都改 assigned，导致无处理人的"已分派"死单：
+                    # 二线接不了（_guard_assignee 无 assignee_id 拒绝），一线也看不到了。
                     t.status = "assigned"
-                    t.assignee_id = assignee.id if assignee else t.assignee_id
+                    t.assignee_id = assignee.id
                 self.repo.add_event(
                     BizTicketEvent(
                         ticket_id=t.id,

@@ -1,8 +1,8 @@
 """FAQ 接口：候选起草/复核生效 + 版本库与对比。
 
 权限两条（对应种子矩阵）：
-- faq:propose → 起草候选（一线/主管）
-- faq:confirm → 复核生效/驳回（二线/主管/admin）
+- faq:propose → 起草候选（一线/二线/主管）；Agent 整理的草稿落库也走这里
+- faq:confirm → 复核生效/驳回（主管/admin，服务方质量把关人；二线只有起草权）
 「自己提的候选自己批」在 Service 层还有第二道校验（proposer != reviewer）：
 矩阵只是第一道，不能把红线全押在种子数据上。
 """
@@ -11,7 +11,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.core.deps import CurrentUser, DbSession, require_permission
+from app.core.deps import (
+    CurrentUser,
+    DbSession,
+    require_any_permission,
+    require_permission,
+)
 from app.core.response import ApiResponse, PageResult
 from app.schemas.faq import (
     FaqCandidateCreateIn,
@@ -33,18 +38,25 @@ router = APIRouter(prefix="/faq", tags=["FAQ"])
 CanPropose = Annotated[CurrentUser, Depends(require_permission("faq:propose"))]
 CanConfirm = Annotated[CurrentUser, Depends(require_permission("faq:confirm"))]
 CanManage = Annotated[CurrentUser, Depends(require_permission("faq:manage"))]
+# 读候选：起草人（faq:propose）也要能追踪自己候选的状态与驳回意见，
+# 否则"一线/二线起草、主管复核"的链路里起草人提交后两眼一抹黑。
+CanReadCandidate = Annotated[
+    CurrentUser, Depends(require_any_permission("faq:confirm", "faq:propose"))
+]
 
 
 @router.get("/candidates", summary="FAQ 候选分页列表")
 async def list_candidates(
     db: DbSession,
-    _: CanConfirm,
+    user: CanReadCandidate,
     page: PageDep,
     status: Annotated[Literal["pending", "approved", "rejected"] | None, Query()] = None,
     keyword: Annotated[str | None, Query(description="标题或内容模糊")] = None,
 ) -> ApiResponse[PageResult[FaqCandidateOut]]:
+    # 主管看全部；只有起草权的人只看自己起草的
+    scope = None if user.has("faq:confirm") else user.id
     items, total = await FaqService(db).list_candidates(
-        offset=page.offset, limit=page.limit, status=status, keyword=keyword
+        offset=page.offset, limit=page.limit, status=status, keyword=keyword, proposer_id=scope
     )
     return ApiResponse.ok(
         PageResult(items=items, total=total, page=page.page, page_size=page.page_size)
@@ -60,9 +72,16 @@ async def propose_candidate(
 
 @router.get("/candidates/{candidate_id}", summary="候选详情")
 async def get_candidate(
-    candidate_id: int, db: DbSession, _: CanConfirm
+    candidate_id: int, db: DbSession, user: CanReadCandidate
 ) -> ApiResponse[FaqCandidateOut]:
-    return ApiResponse.ok(await FaqService(db).get_candidate(candidate_id))
+    svc = FaqService(db)
+    candidate = await svc._require_candidate(candidate_id)
+    # 只有起草权的人不能看别人起草的候选；主管不受限
+    if not user.has("faq:confirm") and candidate.proposer_id != user.id:
+        from app.core.exceptions import BizException, ErrorCode
+
+        raise BizException(ErrorCode.FORBIDDEN, "只能查看自己起草的候选", 403)
+    return ApiResponse.ok(await svc._candidate_out(candidate))
 
 
 @router.post("/candidates/{candidate_id}/confirm", summary="候选复核生效【人工确认点】")
@@ -124,9 +143,7 @@ async def update_entry(
 async def offline_entry(
     doc_key: str, db: DbSession, user: CanManage, request: Request
 ) -> ApiResponse[int]:
-    return ApiResponse.ok(
-        await FaqService(db).offline_entry(doc_key, user, client_ip(request))
-    )
+    return ApiResponse.ok(await FaqService(db).offline_entry(doc_key, user, client_ip(request)))
 
 
 @router.get("/versions", summary="某条目的全部版本（倒序）")

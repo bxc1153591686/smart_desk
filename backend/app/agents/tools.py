@@ -149,7 +149,9 @@ TOOLS: dict[str, ToolSpec] = {
                 "status",
                 "string",
                 False,
-                "状态：pending/assigned/processing/replied/reviewing/closed",
+                "状态：pending 待分派 / assigned 已分派 / processing 处理中 / "
+                "pending_confirm 待报单员验收 / closed 已闭环；"
+                "FAQ 整理只取 closed（验收有效才关单）",
             ),
             Param("batch_id", "integer", False, "批次 id"),
             Param("limit", "integer", False, "返回条数，默认 8，上限 20"),
@@ -192,11 +194,18 @@ TOOLS: dict[str, ToolSpec] = {
         deploy="mcp",
         description=(
             "提交一条 FAQ 候选草稿。写操作：只生成待人工确认的草稿，不直接生效、不直接入库。"
+            "source_event_ids 必须取自 ticket_query 返回的 source_event_ids 字段，"
+            "不得自行编造或留空。"
         ),
         params=(
             Param("title", "string", True, "条目标题：现象 + 对象"),
             Param("content", "string", True, "正文：现象/排查/处理/验证四段"),
-            Param("source_event_ids", "array", False, "来源工单事件 id 列表"),
+            Param(
+                "source_event_ids",
+                "array",
+                False,
+                "来源事件 id，取自 ticket_query 的 source_event_ids 字段",
+            ),
             _REASON,
         ),
     ),
@@ -334,7 +343,7 @@ async def call_tool(
                 "title": str(args.get("title") or "")[:120],
                 "content": str(args.get("content") or "")[:_MAX_CHARS],
                 "source_event_ids": args.get("source_event_ids") or [],
-                "confirm_hint": "请在 FAQ 候选复核页提交并复核后生效",
+                "confirm_hint": "请在运行台草稿区点『提交为候选』，再由主管在候选复核页复核生效",
             },
         )
 
@@ -471,7 +480,11 @@ async def _ticket_query(args: dict[str, Any], _user: CurrentUser, db: AsyncSessi
     groups = {
         d.dict_key: d.dict_value for d in await DictRepository(db).list_by_type("ticket_group")
     }
-    replies = await repo.reply_summaries([t.id for t in rows])
+    ticket_ids = [t.id for t in rows]
+    replies = await repo.reply_summaries(ticket_ids)
+    # 带出可溯源的事件 id：faq_propose 的 source_event_ids 必须引用真实事件，
+    # 否则模型无从得知事件 id，只能留空 → 候选页"来源事件 0 条"。
+    source_events = await repo.faq_source_event_ids(ticket_ids)
 
     def group_label(code: str) -> str:
         return ticket_rules.GROUP_LABEL.get(code, groups.get(code, code))
@@ -480,6 +493,7 @@ async def _ticket_query(args: dict[str, Any], _user: CurrentUser, db: AsyncSessi
         f"{t.ticket_no}｜{t.title}｜{group_label(t.group_code)}"
         f"｜{STATUS_LABEL.get(t.status, t.status)}{'｜权限类' if t.is_permission else ''}"
         f"｜{(replies.get(t.id) or '无回复')[:60]}"
+        f"｜来源事件={source_events.get(t.id, [])}"
         for t in rows
     ]
     if total == 0:
@@ -510,6 +524,7 @@ async def _ticket_query(args: dict[str, Any], _user: CurrentUser, db: AsyncSessi
                     "status": STATUS_LABEL.get(t.status, t.status),
                     "is_permission": t.is_permission,
                     "reply": (replies.get(t.id) or "")[:120],
+                    "source_event_ids": source_events.get(t.id, []),
                 }
                 for t in rows
             ],

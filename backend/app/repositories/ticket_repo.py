@@ -170,6 +170,27 @@ class TicketRepository:
                 result[ticket_id] = summary
         return result
 
+    async def faq_source_event_ids(self, ticket_ids: list[int]) -> dict[int, list[int]]:
+        """取每张工单可作为 FAQ 溯源的事件 id（reply + 验收 confirm/effectiveness）。
+
+        FAQ 草稿的 source_event_ids 必须来自这里，不能让模型凭空编——
+        ticket_query 只返回摘要时模型拿不到事件 id，只能留空，候选页就显示"0 条"。
+        """
+        if not ticket_ids:
+            return {}
+        stmt = (
+            select(BizTicketEvent.ticket_id, BizTicketEvent.id)
+            .where(
+                BizTicketEvent.ticket_id.in_(ticket_ids),
+                BizTicketEvent.action.in_(("reply", "confirm", "effectiveness", "close")),
+            )
+            .order_by(BizTicketEvent.id.asc())
+        )
+        result: dict[int, list[int]] = {}
+        for ticket_id, event_id in (await self.db.execute(stmt)).all():
+            result.setdefault(ticket_id, []).append(event_id)
+        return result
+
     # ---------- 历史方案 ----------
     async def closed_history(
         self, *, group_code: str, keywords: list[str], exclude_id: int, limit: int = 3

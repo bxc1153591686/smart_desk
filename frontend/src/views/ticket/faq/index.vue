@@ -448,7 +448,7 @@ onMounted(async () => {
             type="warning"
             :closable="false"
             show-icon
-            title="候选未复核不得生效：生效即生成不可变版本快照，版本号只增不减；起草人不能复核自己的候选。"
+            title="工单验收闭环后由服务方起草候选，经主管复核才生效：生效即生成不可变版本快照，版本号只增不减；起草人不能复核自己的候选。"
             class="tip"
           />
 
@@ -464,9 +464,16 @@ onMounted(async () => {
             <el-table-column prop="proposer_name" label="起草人" width="100">
               <template #default="{ row }">{{ row.proposer_name ?? '—' }}</template>
             </el-table-column>
-            <el-table-column label="来源事件" width="90">
+            <el-table-column label="来源事件" width="100">
               <template #default="{ row }">
-                <span class="muted">{{ row.source_event_ids?.length ?? 0 }} 条</span>
+                <el-tooltip
+                  v-if="row.source_event_ids?.length"
+                  :content="`来源工单事件 ID：${row.source_event_ids.join('、')}`"
+                  placement="top"
+                >
+                  <span class="source-link">{{ row.source_event_ids.length }} 条</span>
+                </el-tooltip>
+                <span v-else class="muted">人工填报</span>
               </template>
             </el-table-column>
             <el-table-column label="起草时间" width="150">
@@ -630,6 +637,12 @@ onMounted(async () => {
 .muted {
   color: var(--sd-text-sub);
   font-size: 12px;
+}
+
+.source-link {
+  color: var(--sd-primary, #409eff);
+  font-size: 12px;
+  cursor: help;
 }
 
 .tab-badge {

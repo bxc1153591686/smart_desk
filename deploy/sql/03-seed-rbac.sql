@@ -98,8 +98,8 @@ WHERE r.code = 'secondline' AND p.code IN (
 );
 
 -- 报单人：提交工单 + 验收本人单 + 查看本人单 + 知识问答；无分派/处理/复核权。
--- 注意：「确认有效/反馈无效」虽给了 ticket:confirm 权限码，但真正的兜底是后端
--- Service 层的 reporter_id == 当前用户.id 硬校验——管理员也不能替报单人确认。
+-- 注意：报单人只能验自己的单（Service 层 reporter_id == 当前用户.id 硬校验）；
+-- 管理员另有 ticket:confirm，可代验任意单，事件里会同时记报单人/验收人并标注代验。
 INSERT INTO sys_role_permission (role_id, permission_id)
 SELECT r.id, p.id FROM sys_role r JOIN sys_permission p
 WHERE r.code = 'reporter' AND p.code IN (

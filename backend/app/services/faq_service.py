@@ -100,10 +100,16 @@ class FaqService:
 
     # ------------------------------------------------------------------ 查询
     async def list_candidates(
-        self, *, offset: int, limit: int, status: str | None, keyword: str | None
+        self,
+        *,
+        offset: int,
+        limit: int,
+        status: str | None,
+        keyword: str | None,
+        proposer_id: int | None = None,
     ) -> tuple[list[FaqCandidateOut], int]:
         rows, total = await self.repo.list_candidates(
-            offset=offset, limit=limit, status=status, keyword=keyword
+            offset=offset, limit=limit, status=status, keyword=keyword, proposer_id=proposer_id
         )
         return [await self._candidate_out(c) for c in rows], total
 

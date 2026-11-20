@@ -14,6 +14,7 @@ import {
   type SpanItem,
 } from '@/api/agent'
 import { chatApi, type ChatModel } from '@/api/chat'
+import { faqApi } from '@/api/faq'
 import { usePagination } from '@/composables/usePagination'
 import { formatTime } from '@/utils/format'
 
@@ -70,6 +71,30 @@ watchPersisted('console-form', form)
 const running = ref(false)
 const result = ref<AgentRunResult | null>(null)
 
+// FAQ 草稿落库：Agent 的 faq_propose 只产草稿不落库，必须在这里显式提交，
+// 否则用户只能去候选页手工重录，来源事件也会丢。提交后带 source_event_ids 进候选复核。
+const submittingDraft = ref<number | null>(null)
+const submittedDrafts = ref<Set<number>>(new Set())
+
+async function submitDraft(index: number): Promise<void> {
+  const draft = result.value?.drafts[index]
+  if (!draft || submittedDrafts.value.has(index)) return
+  submittingDraft.value = index
+  try {
+    await faqApi.propose({
+      title: draft.title,
+      content: draft.content,
+      source_event_ids: draft.source_event_ids,
+    })
+    submittedDrafts.value = new Set(submittedDrafts.value).add(index)
+    ElMessage.success('已提交为 FAQ 候选，待主管在候选复核页复核生效')
+  } catch (err) {
+    ElMessage.error(`提交失败：${(err as Error).message || '请稍后重试'}`)
+  } finally {
+    submittingDraft.value = null
+  }
+}
+
 // 可选模型来自模型服务配置（默认项置顶），与问答页同源。
 // 试跑页只让选、不让填：填错模型名会直接导致本次运行失败，还要看报错才知道原因。
 // 清单加载失败时降级为空，仍可用"默认"跑，不阻断试跑。
@@ -95,6 +120,7 @@ async function run(): Promise<void> {
   }
   running.value = true
   result.value = null
+  submittedDrafts.value = new Set()
   try {
     result.value = await agentApi.run(form.agent_id, {
       question: form.question.trim(),
@@ -268,12 +294,27 @@ const detailTotal = computed(() => {
 
         <div v-if="result.drafts.length" class="drafts">
           <div class="draft-title">
-            待确认草稿（写工具只产草稿，不落库）
+            待确认草稿（写工具只产草稿，提交后才进候选复核）
           </div>
           <div v-for="(d, i) in result.drafts" :key="i" class="draft">
             <div class="draft-name">{{ d.title }}</div>
             <div class="draft-body">{{ d.content }}</div>
-            <div class="muted">{{ d.confirm_hint }}</div>
+            <div class="draft-foot">
+              <span class="muted">
+                <template v-if="d.source_event_ids?.length">来源 {{ d.source_event_ids.length }} 个工单事件</template>
+                <template v-else>人工填报，无来源事件</template>
+                · {{ d.confirm_hint }}
+              </span>
+              <el-button
+                type="primary"
+                size="small"
+                :loading="submittingDraft === i"
+                :disabled="submittedDrafts.has(i)"
+                @click="submitDraft(i)"
+              >
+                {{ submittedDrafts.has(i) ? '已提交' : '提交为候选' }}
+              </el-button>
+            </div>
           </div>
         </div>
 
@@ -603,6 +644,14 @@ const detailTotal = computed(() => {
   font-size: 12px;
   line-height: 1.7;
   white-space: pre-wrap;
+}
+
+.draft-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
 }
 
 .spans {

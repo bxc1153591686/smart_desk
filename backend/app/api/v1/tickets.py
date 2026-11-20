@@ -7,8 +7,9 @@
 - ticket:confirm → 报单人验收本人工单（有效关单 / 无效带反馈退回原处理人）
 - start/reply → assign 或 review 都可以；归属校验在 Service 层做。
 
-判定权只在报单人：confirm 在 Service 里硬校验 reporter_id == 当前用户，
-管理员也不能代判；"提交复核/待复核/二线有效性回填"这一旧环节已移除。
+验收权：报单人只能验自己的单（Service 层硬校验 reporter_id == 当前用户）；
+管理员可代验任意单，但事件里同时记下报单人与验收人、并标注"代验"，便于追溯。
+"提交复核/待复核/二线有效性回填"这一旧环节已移除。
 """
 
 from typing import Annotated, Literal

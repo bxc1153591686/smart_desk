@@ -4,7 +4,7 @@
 ## 5 个智能体（架构/定位/工具/确认点）
 | # | 名称 | 架构 | 定位 | 工具 | 确认点 |
 | 1 | 分派推荐 | ReAct | 推荐分组+相似历史方案摘要 | ticket_query(MCP)、rag_search、ticket_batch_group、weather_query | 采纳/改派由一线点击 |
-| 2 | FAQ 候选整理 | Plan & Execute | 有效处理记录→FAQ 候选草稿 | rag_search、faq_propose(MCP,写) | 二线复核生效 |
+| 2 | FAQ 候选整理 | Plan & Execute | 已验收闭环工单→FAQ 候选草稿 | rag_search、faq_propose(MCP,写) | 主管复核生效 |
 | 3 | 服务台总入口 | Router + Skill | 统一入口意图路由 | Skill：分派/知识问答/台账查询/周报（均可调 RAG） | Skill 内部确认点 |
 | 4 | 知识问答 | RAG 链路 | 引用可溯源、资料不足明说 | rag_search、rag_cite | 无（只读） |
 | 5 | 周报分析 | LangGraph | 归因统计/错分趋势/FAQ 回流周报 | ticket_query(MCP)、rag_search、builtin 统计 | 报告人工导出 |

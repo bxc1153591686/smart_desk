@@ -29,7 +29,13 @@ class FaqRepository:
         return await self.db.get(BizFaqCandidate, candidate_id)
 
     async def list_candidates(
-        self, *, offset: int, limit: int, status: str | None, keyword: str | None
+        self,
+        *,
+        offset: int,
+        limit: int,
+        status: str | None,
+        keyword: str | None,
+        proposer_id: int | None = None,
     ) -> tuple[list[BizFaqCandidate], int]:
         conds: list[Any] = [BizFaqCandidate.is_deleted == 0]
         if status:
@@ -37,6 +43,10 @@ class FaqRepository:
         if keyword:
             like = f"%{keyword}%"
             conds.append(or_(BizFaqCandidate.title.like(like), BizFaqCandidate.content.like(like)))
+        # 起草人（只有 faq:propose）只能看自己起草的候选，能追踪状态与驳回意见；
+        # 主管（faq:confirm）proposer_id=None 看全部。
+        if proposer_id is not None:
+            conds.append(BizFaqCandidate.proposer_id == proposer_id)
         rows = (
             await self.db.scalars(
                 select(BizFaqCandidate)
@@ -158,9 +168,7 @@ class FaqRepository:
         if keyword:
             like = f"%{keyword}%"
             # 全文搜索：标题 + 正文（此前只搜标题，搜"共享盘"能中，搜正文里的具体步骤却搜不到）
-            conds.append(
-                or_(BizFaqVersion.title.like(like), BizFaqVersion.content.like(like))
-            )
+            conds.append(or_(BizFaqVersion.title.like(like), BizFaqVersion.content.like(like)))
         stmt = select(BizFaqVersion).where(*conds).order_by(BizFaqVersion.effective_at.desc())
         rows = (await self.db.scalars(stmt.offset(offset).limit(limit))).unique().all()
         total = (

@@ -184,6 +184,7 @@ async def ticket_query(
     name="faq_propose",
     description=(
         "提交一条 FAQ 候选草稿。写操作：只生成待人工确认的草稿，不直接生效、不直接入库。"
+        "source_event_ids 必须取自 ticket_query 返回的 source_event_ids 字段。"
     ),
 )
 async def faq_propose(
