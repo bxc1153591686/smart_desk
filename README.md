@@ -263,6 +263,8 @@ cd backend && uv run python -m app.cli.seed_kb
 - 规则入口：`CODEBUDDY.md`（唯一可信源）；本机口径：`CODEBUDDY.local.md`（不提交）
 - 子代理：`.codebuddy/agents/`；技能：`.codebuddy/skills/`；校验命令：`.codebuddy/commands/harness-verify.md`
 - 规范：`docs/规范/`（requirements / db_schema / api_spec / agent_spec / rag_spec）
+- 分支与迭代：`docs/09-分支与迭代规范.md`（master 只收合并、只放可演示版本；功能走 feature → develop → release → master）
+- 远程仓库：https://gitee.com/bianxinchen/smart_desk （`master` 对应 tag `v1.0.0`）
 
 ### 钩子自测（Git Bash 执行，勿用 PowerShell）
 ```bash
