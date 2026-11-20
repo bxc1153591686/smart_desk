@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -167,6 +168,22 @@ TOOLS: dict[str, ToolSpec] = {
             _REASON,
         ),
     ),
+    "weather_query": ToolSpec(
+        name="weather_query",
+        label="园区天气（第三方 API）",
+        permission="ticket:query",
+        readonly=True,
+        deploy="inproc",
+        description=(
+            "查询园区的实时天气与今日降水概率，数据来自外部气象 API。"
+            "只用于外勤/上门类工单的安排参考：暴雨、高温时提醒带雨具或建议改约。"
+            "不得据此改变推荐的组与处理人；调用失败按「无天气信息」继续，不要推测。"
+        ),
+        params=(
+            Param("campus", "string", False, "园区：总部园区/东区园区/西区园区；不传返回三个园区"),
+            _REASON,
+        ),
+    ),
     "faq_propose": ToolSpec(
         name="faq_propose",
         label="FAQ 候选提交",
@@ -199,7 +216,7 @@ TOOLS: dict[str, ToolSpec] = {
 
 # 工具 → 允许调用它的智能体（校验"声明的工具"与"实际调用"一致，防越界）
 AGENT_TOOLS: dict[str, tuple[str, ...]] = {
-    "dispatch": ("ticket_query", "rag_search", "ticket_batch_group"),
+    "dispatch": ("ticket_query", "rag_search", "ticket_batch_group", "weather_query"),
     "faq_draft": ("ticket_query", "rag_search", "faq_propose"),
     "rag_qa": ("rag_search",),
     "weekly": ("ticket_query", "rag_search", "builtin_stats"),
@@ -541,6 +558,165 @@ async def _ticket_batch_group(
     )
 
 
+# 园区 → (编码, 纬度, 经度)。三个园区按同城三片取点，换城市只改这张表；
+# 缺的园区不猜坐标，直接让模型别传 campus 走全量查询。
+_CAMPUS_GEO: dict[str, tuple[str, float, float]] = {
+    "总部园区": ("HQ", 31.2304, 121.4737),
+    "东区园区": ("EAST", 31.2837, 121.5490),
+    "西区园区": ("WEST", 31.2200, 121.3500),
+}
+
+# WMO 天气码 → 中文。只列服务台会讲到的档位，未命中给码值，不编描述。
+_WMO_TEXT: dict[int, str] = {
+    0: "晴",
+    1: "少云",
+    2: "多云",
+    3: "阴",
+    45: "雾",
+    48: "雾凇",
+    51: "小毛雨",
+    53: "毛毛雨",
+    55: "密集毛毛雨",
+    61: "小雨",
+    63: "中雨",
+    65: "大雨",
+    66: "冻雨",
+    67: "强冻雨",
+    71: "小雪",
+    73: "中雪",
+    75: "大雪",
+    80: "阵雨",
+    81: "强阵雨",
+    82: "暴雨",
+    95: "雷阵雨",
+    96: "雷阵雨伴冰雹",
+    99: "强雷暴伴冰雹",
+}
+
+
+async def _weather_api(params: dict[str, Any]) -> Any:
+    """调外部气象接口。
+
+    单独抽出来是为了测试能整体替身：不必伪造 httpx 的异步上下文管理器，
+    也不会因为测试里忘了关连接而报 "coroutine was never awaited"。
+    """
+    async with httpx.AsyncClient(timeout=settings.weather_timeout) as client:
+        resp = await client.get(settings.weather_api_base, params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+
+def _weather_down(reason: str) -> ToolResult:
+    """外部服务不可用时按"没有这条信息"处理，不把分派带停。
+
+    这里返回 ok=False + 明确原因，而不是编一条天气：工具失败必须能被看见，
+    否则模型会拿凭空来的"晴，25℃"去建议改约，而实际根本没查到。
+    """
+    return ToolResult(
+        name="weather_query",
+        readonly=True,
+        ok=False,
+        error=(
+            f"外部天气服务不可用（{reason}）。本次不提供天气信息："
+            "继续按工单与历史分派，不要推测天气，也不要据此建议改约"
+        ),
+    )
+
+
+def _weather_advice(precip_prob: float | None, tmax: float | None) -> str:
+    """把数值翻成一句可执行提示。规则写死在代码里，不让模型自由发挥。"""
+    if precip_prob is not None and precip_prob >= 60:
+        return "降水概率高，外勤建议带雨具，设备上门做好防潮"
+    if tmax is not None and tmax >= 33:
+        return "高温，户外作业避开正午，外勤注意防暑"
+    if tmax is not None and tmax <= 0:
+        return "低温，注意设备电池与管路防冻"
+    return "天气对上门影响不大"
+
+
+async def _weather_query(
+    args: dict[str, Any], _user: CurrentUser, _db: AsyncSession
+) -> ToolResult:
+    campus = str(args.get("campus") or "").strip()
+    if campus and campus not in _CAMPUS_GEO:
+        # 园区对不上时不猜坐标：让模型改成不传 campus，比自己映射一个更不容易错
+        return ToolResult(
+            name="weather_query",
+            readonly=True,
+            ok=False,
+            error=(
+                f"未知园区：{campus}。可选：{'、'.join(_CAMPUS_GEO)}；"
+                "园区不在其中时不要传 campus（按全园区查询）"
+            ),
+        )
+
+    targets = [campus] if campus else list(_CAMPUS_GEO)
+    params: dict[str, Any] = {
+        "latitude": ",".join(str(_CAMPUS_GEO[c][1]) for c in targets),
+        "longitude": ",".join(str(_CAMPUS_GEO[c][2]) for c in targets),
+        "current": "temperature_2m,precipitation,weather_code,wind_speed_10m",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "forecast_days": 1,
+        "timezone": "Asia/Shanghai",
+    }
+    try:
+        raw = await _weather_api(params)
+    except httpx.TimeoutException:
+        return _weather_down("超时")
+    except httpx.HTTPStatusError as exc:
+        return _weather_down(f"HTTP {exc.response.status_code}")
+    except Exception as exc:  # noqa: BLE001 - 出网失败原因很多，统一按不可用降级
+        return _weather_down(type(exc).__name__)
+
+    # 单坐标返回对象、多坐标返回数组：两种都要能吃
+    rows = raw if isinstance(raw, list) else [raw]
+    if len(rows) != len(targets):
+        return _weather_down("返回条数与请求园区数不符")
+
+    lines: list[str] = []
+    items: list[dict[str, Any]] = []
+    for name, row in zip(targets, rows, strict=False):
+        if not isinstance(row, dict):
+            return _weather_down("返回结构异常")
+        cur = row.get("current") or {}
+        daily = row.get("daily") or {}
+        code = cur.get("weather_code")
+        desc = _WMO_TEXT.get(int(code), f"天气码 {code}") if code is not None else "未知"
+        temp = cur.get("temperature_2m")
+        wind = cur.get("wind_speed_10m")
+        tmax = (daily.get("temperature_2m_max") or [None])[0]
+        tmin = (daily.get("temperature_2m_min") or [None])[0]
+        prob = (daily.get("precipitation_probability_max") or [None])[0]
+        advice = _weather_advice(prob, tmax)
+
+        lines.append(
+            f"{name}：{desc}，当前 {temp}℃，今日 {tmin}~{tmax}℃，"
+            f"降水概率 {prob}%，风速 {wind}km/h。{advice}"
+        )
+        items.append(
+            {
+                "campus": name,
+                "campus_code": _CAMPUS_GEO[name][0],
+                "desc": desc,
+                "temperature": temp,
+                "temp_max": tmax,
+                "temp_min": tmin,
+                "precip_prob": prob,
+                "wind_speed": wind,
+                "advice": advice,
+            }
+        )
+
+    return ToolResult(
+        name="weather_query",
+        readonly=True,
+        summary=("数据来源：外部气象 API（Open-Meteo），仅供参考。\n" + "\n".join(lines))[
+            :_MAX_CHARS
+        ],
+        data={"source": "open-meteo", "items": items},
+    )
+
+
 async def _builtin_stats(args: dict[str, Any], _user: CurrentUser, db: AsyncSession) -> ToolResult:
     days = min(int(args.get("days") or 7), 90)
     since = datetime.now() - timedelta(days=days)
@@ -601,6 +777,7 @@ _HANDLERS = {
     "rag_search": _rag_search,
     "ticket_query": _ticket_query,
     "ticket_batch_group": _ticket_batch_group,
+    "weather_query": _weather_query,
     "builtin_stats": _builtin_stats,
 }
 

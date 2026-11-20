@@ -303,12 +303,19 @@ class AgentRuntime:
             messages.append(_assistant_msg(reply))
             for idx, call in enumerate(reply.tool_calls):
                 if idx > 0:
-                    # 串行模式：多出来的调用回一条"未执行"，保证 assistant/tool 消息配平
+                    # 串行模式：多出来的调用回一条"未执行"，保证 assistant/tool 消息配平。
+                    # 措辞必须同时挡住两件事：① 模型以为"它在排队、等结果"，写一句"待返回后补充"
+                    # 就收尾；② 更糟的是把没执行的工具当成已查到——实测出现过凭空编出 4 条
+                    # 历史工单和"张伟"的情况。所以这里明确写"没有任何结果、不得编造"。
                     messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": call.id,
-                            "content": "未执行：一次只执行一个工具调用，请基于已有结果决定下一步。",
+                            "content": (
+                                "未执行：一次只执行一个工具调用，本次调用**没有任何结果**。"
+                                "不要假设该工具已返回，也不得编造它的结果。"
+                                "若仍需该工具，请在下一轮单独调用它；否则请基于已有结果继续。"
+                            ),
                         }
                     )
                     continue
