@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 
 import { useUserStore } from '@/stores/user'
+import { getSessionProfile, openIndependentLogin } from '@/utils/auth'
 
 interface MenuItem {
   path: string
@@ -89,6 +90,13 @@ async function handleLogout(): Promise<void> {
   userStore.logout()
   router.replace({ name: 'login' })
 }
+
+/**
+ * 多账号演示：一个浏览器标签页只持有一个登录态（localStorage 按 origin 共享），
+ * 想同时看报单人和一线两个视角，就让每个标签页各自守着自己的登录位。
+ * 默认登录位不显示任何额外标识，多开时才在右上角标出来，避免看着像多出来的权限标签。
+ */
+const sessionProfile = getSessionProfile()
 </script>
 
 <template>
@@ -137,6 +145,9 @@ async function handleLogout(): Promise<void> {
         </div>
 
         <div class="header-right">
+          <el-tag v-if="sessionProfile" size="small" effect="plain" class="profile-tag">
+            登录位 {{ sessionProfile.toUpperCase() }}
+          </el-tag>
           <el-tag size="small" type="info" effect="plain">{{ userStore.profile?.role_name }}</el-tag>
           <el-tag
             v-if="userStore.profile?.expert_group"
@@ -158,7 +169,13 @@ async function handleLogout(): Promise<void> {
                   负责类别：{{ userStore.profile.expert_group_name ?? userStore.profile.expert_group }}
                 </el-dropdown-item>
                 <el-dropdown-item disabled>园区：{{ userStore.profile?.campus ?? '未设置' }}</el-dropdown-item>
-                <el-dropdown-item divided @click="handleLogout">退出登录</el-dropdown-item>
+                <el-dropdown-item disabled>
+                  登录位：{{ sessionProfile ? sessionProfile.toUpperCase() : '默认' }}
+                </el-dropdown-item>
+                <el-dropdown-item divided @click="openIndependentLogin">
+                  新开独立登录位（多账号演示）
+                </el-dropdown-item>
+                <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -313,6 +330,12 @@ async function handleLogout(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+/* 多开演示时的登录位标识：只在非默认位出现，低调到不影响正常截图 */
+.profile-tag {
+  color: var(--sd-primary);
+  border-color: var(--sd-primary);
 }
 
 .user-entry {

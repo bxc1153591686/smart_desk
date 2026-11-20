@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 
 import { useUserStore } from '@/stores/user'
+import { openIndependentLogin } from '@/utils/auth'
 
 const router = useRouter()
 const route = useRoute()
@@ -156,6 +157,15 @@ async function submit(): Promise<void> {
               </el-tag>
             </div>
           </div>
+
+          <div class="multi">
+            <span class="multi-hint">
+              一个标签页只放一个登录态。想同时演示报单人和一线，就各开一个登录位。
+            </span>
+            <el-button link type="primary" size="small" @click="openIndependentLogin">
+              新开独立登录位
+            </el-button>
+          </div>
         </div>
       </div>
     </section>
@@ -299,6 +309,23 @@ async function submit(): Promise<void> {
 .demo-tag {
   cursor: pointer;
   font-size: 11px;
+}
+
+.multi {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--sd-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.multi-hint {
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--sd-text-sub);
+  flex: 1 1 100%;
 }
 
 @media (max-width: 960px) {
