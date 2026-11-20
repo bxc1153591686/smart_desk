@@ -37,19 +37,19 @@ const demoGroups: { title: string; accounts: DemoAccount[] }[] = [
     ],
   },
   {
-    title: '一线 · 三人平级，共处理同一批',
-    accounts: [
-      { label: '一线A', username: 'frontline', password: 'Smart@123' },
-      { label: '一线B', username: 'frontline02', password: 'Smart@123' },
-      { label: '一线C', username: 'frontline03', password: 'Smart@123' },
-    ],
-  },
-  {
     title: '报单人 · 提交报修并验收自己的单',
     accounts: [
       { label: '报单人·张敏', username: 'reporter', password: 'Smart@123' },
       { label: '报单人·李娜', username: 'reporter02', password: 'Smart@123' },
       { label: '报单人·王磊', username: 'reporter03', password: 'Smart@123' },
+    ],
+  },
+  {
+    title: '一线 · 三人平级，共处理同一批',
+    accounts: [
+      { label: '一线A', username: 'frontline', password: 'Smart@123' },
+      { label: '一线B', username: 'frontline02', password: 'Smart@123' },
+      { label: '一线C', username: 'frontline03', password: 'Smart@123' },
     ],
   },
   {
@@ -92,9 +92,9 @@ async function submit(): Promise<void> {
     <section class="intro">
       <div class="intro-inner">
         <div class="logo">
-          <div class="logo-mark">智</div>
+          <div class="logo-mark">枢</div>
           <div>
-            <div class="logo-title">智服台 SmartDesk</div>
+            <div class="logo-title">智枢 SmartDesk</div>
             <div class="logo-sub">制造业集团 IT 服务台智能体平台</div>
           </div>
         </div>

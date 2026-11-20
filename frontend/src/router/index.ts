@@ -26,22 +26,22 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工作台', icon: 'Odometer', group: '概览' },
       },
       {
-        path: 'ticket/dispatch',
-        name: 'ticket-dispatch',
-        component: () => import('@/views/ticket/dispatch/index.vue'),
-        meta: { title: '工单分派台', icon: 'Promotion', group: '业务', permission: 'ticket:assign' },
-      },
-      {
         path: 'ticket/confirm',
         name: 'ticket-confirm',
         component: () => import('@/views/ticket/confirm/index.vue'),
-        meta: { title: '我的报修单', icon: 'Tickets', group: '业务', permission: 'ticket:confirm' },
+        meta: { title: '报修验收台', icon: 'Tickets', group: '业务', permission: 'ticket:confirm', badge: '报修员' },
+      },
+      {
+        path: 'ticket/dispatch',
+        name: 'ticket-dispatch',
+        component: () => import('@/views/ticket/dispatch/index.vue'),
+        meta: { title: '工单分派台', icon: 'Promotion', group: '业务', permission: 'ticket:assign', badge: '一线' },
       },
       {
         path: 'ticket/review',
         name: 'ticket-review',
         component: () => import('@/views/ticket/review/index.vue'),
-        meta: { title: '二线工作台', icon: 'CircleCheck', group: '业务', permission: 'ticket:review' },
+        meta: { title: '专家工作台', icon: 'CircleCheck', group: '业务', permission: 'ticket:review', badge: '二线' },
       },
       {
         path: 'ticket/faq',
@@ -162,7 +162,7 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   const title = to.meta.title as string | undefined
-  document.title = title ? `${title} · 智服台 SmartDesk` : '智服台 SmartDesk'
+  document.title = title ? `${title} · 智枢 SmartDesk` : '智枢 SmartDesk'
 })
 
 export default router

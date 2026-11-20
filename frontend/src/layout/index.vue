@@ -9,6 +9,7 @@ interface MenuItem {
   path: string
   title: string
   icon: string
+  badge?: string
 }
 
 interface MenuGroup {
@@ -49,6 +50,7 @@ const menuGroups = computed<MenuGroup[]>(() => {
       path: `/${child.path}`,
       title: (meta.title as string) ?? child.path,
       icon: (meta.icon as string) ?? 'Document',
+      badge: meta.badge as string | undefined,
     })
   }
   return groups
@@ -93,9 +95,9 @@ async function handleLogout(): Promise<void> {
   <el-container class="layout">
     <el-aside :width="collapsed ? 'var(--sd-aside-w-collapsed)' : 'var(--sd-aside-w)'" class="aside">
       <div class="brand">
-        <div class="brand-mark">智</div>
+        <div class="brand-mark">枢</div>
         <div v-show="!collapsed" class="brand-text">
-          <div class="brand-title">智服台</div>
+          <div class="brand-title">智枢</div>
           <div class="brand-sub">SmartDesk</div>
         </div>
       </div>
@@ -111,7 +113,12 @@ async function handleLogout(): Promise<void> {
           <el-menu-item-group v-for="group in menuGroups" :key="group.name" :title="group.name">
             <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path">
               <el-icon><component :is="item.icon" /></el-icon>
-              <template #title>{{ item.title }}</template>
+              <template #title>
+                <span class="menu-label">
+                  {{ item.title }}
+                  <span v-if="item.badge" class="role-badge">{{ item.badge }}</span>
+                </span>
+              </template>
             </el-menu-item>
           </el-menu-item-group>
         </el-menu>
@@ -262,6 +269,24 @@ async function handleLogout(): Promise<void> {
   background: var(--sd-primary);
   border-radius: 6px;
   margin: 0 8px;
+}
+
+/* 菜单标题 + 岗位标签：标签刻意做低调（小字号、半透明描边），
+   只提示"这个台给谁用"，不跟主标题抢视觉。收起侧栏时随 #title 一起隐藏。 */
+.menu-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.role-badge {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+  color: #7d8ca3;
+  border: 1px solid rgba(125, 140, 163, 0.35);
 }
 
 .header {

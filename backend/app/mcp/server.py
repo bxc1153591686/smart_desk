@@ -30,6 +30,8 @@ import logging
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from starlette.requests import Request
+from starlette.responses import HTMLResponse
 
 from app.agents import tools as agent_tools
 from app.core.config import settings
@@ -42,10 +44,71 @@ logger = logging.getLogger(__name__)
 mcp = MCPServer(
     "smartdesk-tools",
     instructions=(
-        "智服台（企业 IT 服务台）的工具服务。ticket_query 查工单台账，faq_propose 提交 "
+        "智枢（企业 IT 服务台）的工具服务。ticket_query 查工单台账，faq_propose 提交 "
         "FAQ 候选草稿（需人工确认后才生效）。调用时必须传 actor_id 与 reason。"
     ),
 )
+
+
+# 浏览器友好的首页：/mcp 是给机器用的协议端点，浏览器直接 GET 会看到
+# "Missing session ID" 的 JSON 报错（没有 initialize 握手），演示时容易被误认为服务挂了。
+# 这里在根路径补一个说明页，启动脚本展示根路径而不是 /mcp，不影响客户端连接 /mcp。
+_INDEX_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>智枢 MCP 工具服务</title>
+<style>
+  body { font-family: -apple-system, "Microsoft YaHei", sans-serif; max-width: 720px;
+         margin: 48px auto; padding: 0 24px; color: #1f2937; line-height: 1.7; }
+  h1 { font-size: 24px; margin-bottom: 4px; }
+  .sub { color: #6b7280; margin-top: 0; }
+  .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px 20px; margin: 16px 0; }
+  code { background: #f3f4f6; padding: 2px 6px; border-radius: 4px; }
+  .ok { color: #059669; font-weight: 600; }
+  .note { background: #fff7ed; border-left: 4px solid #f59e0b; padding: 12px 16px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e5e7eb; }
+</style>
+</head>
+<body>
+  <h1>智枢 · MCP 工具服务</h1>
+  <p class="sub">smartdesk-tools —— 把工单查询与 FAQ 候选提交拆成独立工具服务</p>
+
+  <div class="card">
+    <p class="ok">● 服务运行中</p>
+    <p>本协议端点地址是 <code>/mcp</code>（streamable-http），供智能体 / MCP 客户端调用，
+       不是给人用浏览器直接访问的网页。</p>
+  </div>
+
+  <div class="card">
+    <h3>提供的工具</h3>
+    <table>
+      <tr><th>工具</th><th>说明</th></tr>
+      <tr><td><code>ticket_query</code></td><td>按关键词 / 专业组 / 状态查工单台账（只读）</td></tr>
+      <tr><td><code>faq_propose</code></td><td>生成 FAQ 候选草稿，需人工确认后才生效</td></tr>
+    </table>
+    <p>调用必须传 <code>actor_id</code>（服务端据此重新装配权限）
+       与 <code>reason</code>（写入 trace）。</p>
+  </div>
+
+  <div class="note">
+    <strong>为什么打开 <code>/mcp</code> 会看到一段报错？</strong><br>
+    <code>{"jsonrpc":"2.0","error":{
+      "code":-32600,"message":"Bad Request: Missing session ID"}}</code><br>
+    MCP 协议要求客户端先发 <code>initialize</code> 建立会话，之后每个请求带 session ID。
+    浏览器地址栏直接 GET 没有会话，所以服务端这样应答——<strong>这是正常的，服务没坏</strong>，
+    反而说明 HTTP 层在正常工作。正常调用请走智能体运行台，或直接访问本页确认服务状态。
+  </div>
+</body>
+</html>
+"""
+
+
+@mcp.custom_route("/", methods=["GET"])
+async def index(request: Request) -> HTMLResponse:
+    """浏览器访问根路径时给出友好说明，替代 /mcp 上的裸 JSON 报错。"""
+    return HTMLResponse(_INDEX_HTML)
 
 
 async def _load_actor(actor_id: int) -> CurrentUser:
@@ -144,7 +207,7 @@ async def faq_propose(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="智服台 MCP 工具服务")
+    parser = argparse.ArgumentParser(description="智枢 MCP 工具服务")
     parser.add_argument(
         "--transport", default="streamable-http", choices=["stdio", "streamable-http"]
     )

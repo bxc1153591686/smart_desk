@@ -288,7 +288,7 @@ function Show-Status {
     Write-Host '服务状态：' -ForegroundColor Cyan
     $rows = @(
         @{ Port = $API_PORT; Label = '后端 API'; Path = '/docs' },
-        @{ Port = $MCP_PORT; Label = 'MCP 工具'; Path = '/mcp' },
+        @{ Port = $MCP_PORT; Label = 'MCP 工具'; Path = '/' },
         @{ Port = $WEB_PORT; Label = '前端界面'; Path = '/' }
     )
     foreach ($row in $rows) {
@@ -376,10 +376,11 @@ Write-Host ''
 Write-Host '== 健康检查 ==' -ForegroundColor Cyan
 
 $ok = $true
-# MCP 是 streamable-http，/mcp 即使返回 400（GET 无 initialize 体）也说明 HTTP 层在应答；
-# 只查 TCP 会把"端口通了但 HTTP 层没起来"误判成就绪。Wait-Http 把任何 HTTP 响应都当存活。
-if (Wait-Http -Port $MCP_PORT -Path '/mcp' -Seconds 40) {
-    Write-Host ('  MCP    127.0.0.1:{0}/mcp 就绪' -f $MCP_PORT) -ForegroundColor Green
+# MCP 根路径 / 是浏览器友好的说明页（返回 200），用它探活最直观：点开看到的和这里
+# 展示的一致。/mcp 仍是给客户端的 streamable-http 协议端点，浏览器直接 GET 会返回
+# 400（Missing session ID，无 initialize 握手），那是正常的，不再是这里展示的链接。
+if (Wait-HttpOk -Port $MCP_PORT -Path '/' -Seconds 40) {
+    Write-Host ('  MCP    127.0.0.1:{0}/ 就绪' -f $MCP_PORT) -ForegroundColor Green
 }
 else {
     Write-Host '  MCP 未就绪，看 logs\mcp.err.log' -ForegroundColor Red; $ok = $false
@@ -406,7 +407,7 @@ if ($ok) {
     Write-Host '全部就绪：' -ForegroundColor Cyan
     Write-Host ('  前端界面  http://127.0.0.1:{0}/' -f $WEB_PORT)
     Write-Host ('  接口文档  http://127.0.0.1:{0}/docs' -f $API_PORT)
-    Write-Host ('  MCP 工具  http://127.0.0.1:{0}/mcp' -f $MCP_PORT)
+    Write-Host ('  MCP 工具  http://127.0.0.1:{0}/  （说明页；协议端点为 /mcp）' -f $MCP_PORT)
     Write-Host '  演示账号  admin / Admin@123'
     Write-Host ''
     Write-Host '停服务：.\start.cmd -Stop    看状态：.\start.cmd -Status' -ForegroundColor DarkGray
