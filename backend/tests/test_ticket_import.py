@@ -10,13 +10,13 @@ from app.utils.ticket_import import parse_ticket_file
 
 
 def test_csv_chinese_header_and_bom():
+    # 专业组列是旧模板遗留：报单阶段不分组，该列被静默丢弃，不进建单入参
     data = "\ufeff标题,描述,专业组,园区\n打印机卡纸,4楼卡纸,desk,东区园区\n".encode("utf-8")
     rows = parse_ticket_file(data, "t.csv")
     assert rows == [
         {
             "title": "打印机卡纸",
             "description": "4楼卡纸",
-            "group_code": "desk",
             "reporter_campus": "EAST",
         }
     ]
@@ -25,7 +25,8 @@ def test_csv_chinese_header_and_bom():
 def test_csv_english_header_and_campus_passthrough():
     data = b"title,group,campus\nVPN down,network,HQ\n"
     rows = parse_ticket_file(data, "t.csv")
-    assert rows[0]["group_code"] == "network"
+    assert rows[0]["title"] == "VPN down"
+    assert "group_code" not in rows[0]
     assert rows[0]["reporter_campus"] == "HQ"
 
 

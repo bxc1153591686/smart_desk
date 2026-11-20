@@ -25,10 +25,6 @@ _HEADER_ALIASES: dict[str, str] = {
     "说明": "description",
     "描述说明": "description",
     "description": "description",
-    "专业组": "group_code",
-    "分组": "group_code",
-    "group": "group_code",
-    "groupcode": "group_code",
     "园区": "reporter_campus",
     "所属园区": "reporter_campus",
     "campus": "reporter_campus",
@@ -38,6 +34,8 @@ _HEADER_ALIASES: dict[str, str] = {
     "提单人": "reporter_username",
     "reporter": "reporter_username",
     "reporterusername": "reporter_username",
+    # 「专业组」不再映射：报单阶段不分组。旧模板带该列时会被 _FIELDS 过滤掉，
+    # 不进建单入参——静默丢弃优于报错，免得老用户拿旧模板导入时整批失败。
 }
 
 _CAMPUS_ALIASES: dict[str, str] = {
@@ -52,7 +50,7 @@ _CAMPUS_ALIASES: dict[str, str] = {
     "west": "WEST",
 }
 
-_FIELDS = ("title", "description", "group_code", "reporter_campus", "reporter_username")
+_FIELDS = ("title", "description", "reporter_campus", "reporter_username")
 
 
 def _norm_header(value: object) -> str:

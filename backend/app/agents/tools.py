@@ -472,8 +472,12 @@ async def _ticket_query(args: dict[str, Any], _user: CurrentUser, db: AsyncSessi
         d.dict_key: d.dict_value for d in await DictRepository(db).list_by_type("ticket_group")
     }
     replies = await repo.reply_summaries([t.id for t in rows])
+
+    def group_label(code: str) -> str:
+        return ticket_rules.GROUP_LABEL.get(code, groups.get(code, code))
+
     lines = [
-        f"{t.ticket_no}｜{t.title}｜{groups.get(t.group_code, t.group_code)}"
+        f"{t.ticket_no}｜{t.title}｜{group_label(t.group_code)}"
         f"｜{STATUS_LABEL.get(t.status, t.status)}{'｜权限类' if t.is_permission else ''}"
         f"｜{(replies.get(t.id) or '无回复')[:60]}"
         for t in rows
@@ -500,7 +504,9 @@ async def _ticket_query(args: dict[str, Any], _user: CurrentUser, db: AsyncSessi
                 {
                     "ticket_no": t.ticket_no,
                     "title": t.title,
-                    "group": groups.get(t.group_code, t.group_code),
+                    "group": ticket_rules.GROUP_LABEL.get(
+                        t.group_code, groups.get(t.group_code, t.group_code)
+                    ),
                     "status": STATUS_LABEL.get(t.status, t.status),
                     "is_permission": t.is_permission,
                     "reply": (replies.get(t.id) or "")[:120],
@@ -521,6 +527,9 @@ async def _ticket_batch_group(
     for t in pending:
         if t.is_permission == 1:
             continue  # 权限类逐单处理，红线：不参与合并
+        # 未定组单不参与归并：与 TicketService.scan_batches 同口径，定组后再扫
+        if t.group_code == ticket_rules.UNASSIGNED:
+            continue
         sig = ticket_rules.source_signature(t.group_code, t.reporter_campus, t.title)
         buckets.setdefault(sig, []).append(t)
 
@@ -547,7 +556,9 @@ async def _ticket_batch_group(
         data={
             "groups": [
                 {
-                    "group": groups.get(ts[0].group_code, ts[0].group_code),
+                    "group": ticket_rules.GROUP_LABEL.get(
+                        ts[0].group_code, groups.get(ts[0].group_code, ts[0].group_code)
+                    ),
                     "campus": ts[0].reporter_campus,
                     "count": len(ts),
                     "ticket_nos": [t.ticket_no for t in ts],
@@ -634,9 +645,7 @@ def _weather_advice(precip_prob: float | None, tmax: float | None) -> str:
     return "天气对上门影响不大"
 
 
-async def _weather_query(
-    args: dict[str, Any], _user: CurrentUser, _db: AsyncSession
-) -> ToolResult:
+async def _weather_query(args: dict[str, Any], _user: CurrentUser, _db: AsyncSession) -> ToolResult:
     campus = str(args.get("campus") or "").strip()
     if campus and campus not in _CAMPUS_GEO:
         # 园区对不上时不猜坐标：让模型改成不传 campus，比自己映射一个更不容易错
@@ -753,7 +762,8 @@ async def _builtin_stats(args: dict[str, Any], _user: CurrentUser, db: AsyncSess
         f"{STATUS_LABEL.get(s, s)} {c}" for s, c in sorted(by_status, key=lambda x: -x[1])
     )
     group_txt = "、".join(
-        f"{groups.get(g, g)} {c}" for g, c in sorted(by_group, key=lambda x: -x[1])
+        f"{ticket_rules.GROUP_LABEL.get(g, groups.get(g, g))} {c}"
+        for g, c in sorted(by_group, key=lambda x: -x[1])
     )
     return ToolResult(
         name="builtin_stats",

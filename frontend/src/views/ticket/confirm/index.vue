@@ -495,6 +495,13 @@ async function downloadTemplate(): Promise<void> {
             <el-option label="西区园区" value="WEST" />
           </el-select>
         </el-form-item>
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          title="只需描述问题，不用选专业组。提交后由一线在服务台结合 AI 建议确定分派给哪个专业组。"
+          class="tip"
+        />
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
@@ -508,7 +515,7 @@ async function downloadTemplate(): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="导入的工单全部归你本人名下，由你验收。支持 .csv / .xlsx，列：标题（必填）、描述、专业组、园区；标题以外的列可留空，专业组留空按规则自动判定。"
+        title="导入的工单全部归你本人名下，由你验收。支持 .csv / .xlsx，列：标题（必填）、描述、园区；专业组不用填，提交后由一线结合 AI 建议确定。"
         class="tip"
       />
       <div class="import-actions">

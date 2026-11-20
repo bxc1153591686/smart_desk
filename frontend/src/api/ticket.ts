@@ -173,7 +173,7 @@ export const ticketApi = {
       timeout: 90_000,
     }),
 
-  create: (data: { title: string; description?: string; reporter_campus?: string; group_code?: string }) =>
+  create: (data: { title: string; description?: string; reporter_campus?: string }) =>
     request<TicketItem>({ url: '/tickets', method: 'post', data }),
 
   recommend: (id: number) => request<RecommendResult>({ url: `/tickets/${id}/recommend`, method: 'post' }),

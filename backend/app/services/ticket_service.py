@@ -176,11 +176,16 @@ class TicketService:
 
     # ------------------------------------------------------------------ 写操作
     async def create(self, data: TicketCreateIn, user: CurrentUser, ip: str | None) -> TicketOut:
-        rec = ticket_rules.recommend(data.title, data.description)
-        group_code = data.group_code or rec.group_code
-        if not group_code:
-            raise BizException(ErrorCode.PARAM_INVALID, "无法判定专业组，请手工选择后再提交")
-        await self._ensure_group(group_code)
+        # 报单阶段不分组（方案 A）：单条报修与批量导入都只写问题本身，专业组留到
+        # 一线分派台点「生成建议」后由人确认（adopt 才是唯一写真实组的入口）。
+        # 建单时不再跑关键词规则、也不采信导入文件里的「专业组」列——否则等于
+        # 把 A 基线建议当成结论写死，一线那一步就没有真正的决策空间了。
+        # 也正因如此，建单不再有"无法判定专业组"的失败路径：没判出来也能提单。
+        group_code = ticket_rules.UNASSIGNED
+
+        # 权限类判定不看专业组（此刻根本没有组），只按标题/描述的关键词：
+        # 漏判权限类是本项目最不可接受的错，宁可早标记，定组时再校验必须落 account。
+        is_permission = ticket_rules.is_permission_ticket(data.title, data.description)
 
         # 报单人/管理员提单都强制绑本人：不让它通过 reporter_id 参数替别人报单、
         # 更替别人验收。批量导入（一线操作）会显式传模板里的 reporter_id，
@@ -195,10 +200,7 @@ class TicketService:
             reporter_campus=data.reporter_campus,
             group_code=group_code,
             status="pending",
-            # 权限类由规则判定，不由提单人自己勾：漏判权限类是本项目最不可接受的错
-            is_permission=ticket_rules.resolve_permission(
-                group_code, data.title, data.description
-            ),
+            is_permission=1 if is_permission else 0,
         )
         for attempt in range(2):
             self.repo.add(ticket)
@@ -220,9 +222,7 @@ class TicketService:
                     reporter_campus=data.reporter_campus,
                     group_code=group_code,
                     status="pending",
-                    is_permission=ticket_rules.resolve_permission(
-                        group_code, data.title, data.description
-                    ),
+                    is_permission=1 if is_permission else 0,
                 )
 
         self.repo.add_event(
@@ -322,7 +322,6 @@ class TicketService:
                 data = TicketCreateIn(
                     title=title,
                     description=row.get("description") or None,
-                    group_code=row.get("group_code") or None,
                     reporter_campus=row.get("reporter_campus") or None,
                 )
                 out = await self.create(data, user, ip)
@@ -372,7 +371,13 @@ class TicketService:
             new_flag = ticket_rules.resolve_permission(
                 ticket.group_code, ticket.title, ticket.description
             )
-            if new_flag == 1 and ticket.group_code != "account":
+            # 未定组单（报单阶段）只按文本更新标记，不强制改组——此刻根本没有组可改，
+            # 真正落 account 的校验在 adopt() 定组时做。
+            if (
+                new_flag == 1
+                and ticket.group_code != ticket_rules.UNASSIGNED
+                and ticket.group_code != "account"
+            ):
                 raise BizException(
                     ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
                     "该工单涉及账号/权限，请把专业组一并改为「账号权限」后再保存",
@@ -522,6 +527,14 @@ class TicketService:
                 f"工单当前为「{STATUS_LABEL.get(ticket.status, ticket.status)}」，不能再分派",
             )
 
+        # 定组入口：报单时 group_code=unassigned，一线采纳时必须选定真实专业组，
+        # 这是工单从"未定组"变为"已定组"的唯一路径。存量单已有真实组时，
+        # data.group_code 可空（保持原组改派处理人）。
+        target_group = data.group_code or ticket.group_code
+        if not target_group or target_group == ticket_rules.UNASSIGNED:
+            raise BizException(ErrorCode.PARAM_INVALID, "请先选定专业组，再分派给二线")
+        await self._ensure_group(target_group)
+
         assignee = await self.users.get_by_id(data.assignee_id)
         if assignee is None or assignee.status != 1:
             raise BizException(ErrorCode.PARAM_INVALID, "处理人不存在或已停用")
@@ -531,11 +544,9 @@ class TicketService:
         # 分组先定再判定——否则把权限单改派到桌面组、派给桌面二线也能过；落地后
         # 二线既不能退回一线（红线）、又不该处理账号问题，这张单就彻底卡死了。
         # 反过来，普通单改到账号组也要按权限类走：原来只看历史标记，漏了这一侧。
-        target_group = data.group_code or ticket.group_code
-        effective_permission = (
-            1
-            if ticket.is_permission == 1
-            else ticket_rules.resolve_permission(target_group, ticket.title, ticket.description)
+        # 建单时 is_permission 已按文本关键词判过，这里叠加"是否账号组"再算一次口径。
+        effective_permission = ticket_rules.resolve_permission(
+            target_group, ticket.title, ticket.description
         )
         if effective_permission == 1:
             if target_group != "account":
@@ -554,10 +565,11 @@ class TicketService:
                     "权限类工单一线不可采纳推荐结果，请转二线处理",
                 )
 
-        if data.group_code and data.group_code != ticket.group_code:
-            await self._ensure_group(data.group_code)
-            ticket.group_code = data.group_code
-            # 改派同时重算权限类标记：账号组直接为权限类，其余组按标题/描述判
+        if target_group != ticket.group_code:
+            ticket.group_code = target_group
+        # 定组/改组都重算权限类标记：账号组直接为权限类，其余组按标题/描述判。
+        # 建单时只按文本判过一次，现在有了组，必须把"账号组一律权限类"这条叠上。
+        if effective_permission != ticket.is_permission:
             ticket.is_permission = effective_permission
 
         # 二线各管一类：指派给二线时，其负责类别必须匹配工单最终专业组。
@@ -901,6 +913,11 @@ class TicketService:
         buckets: dict[str, list[BizTicket]] = {}
         for t in pending:
             if t.is_permission == 1:
+                continue
+            # 未定组单不参与归并：它们此刻全是 unassigned，指纹只剩园区+标题，
+            # 会把不同专业的单凑成一批；而且归并批次自带 group_code，定组前合并
+            # 等于替一线做了决定。等 adopt() 定组后再进入下一轮扫描。
+            if t.group_code == ticket_rules.UNASSIGNED:
                 continue
             sig = ticket_rules.source_signature(t.group_code, t.reporter_campus, t.title)
             buckets.setdefault(sig, []).append(t)

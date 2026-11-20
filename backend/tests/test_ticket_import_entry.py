@@ -36,9 +36,11 @@ def test_import_endpoints_require_submit_permission() -> None:
         )
 
 
-def test_template_has_no_reporter_account_column() -> None:
+def test_template_has_no_reporter_or_group_column() -> None:
     resp = asyncio.run(download_import_template(_=object()))  # type: ignore[arg-type]
     csv_text = resp.body.decode("utf-8-sig")
     header = csv_text.splitlines()[0]
+    # 归属与专业组都不在模板里：报单人固定是登录人，专业组由一线分派时定
     assert "报单人账号" not in header
-    assert header.startswith("标题,描述,专业组,园区")
+    assert "专业组" not in header
+    assert header.startswith("标题,描述,园区")

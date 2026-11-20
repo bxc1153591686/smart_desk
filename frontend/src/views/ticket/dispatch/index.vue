@@ -125,7 +125,8 @@ const current = ref<TicketItem | null>(null)
 const targetAssignee = ref<number | undefined>(undefined)
 const adoptNote = ref('')
 const adopting = ref(false)
-// AI 建议只是参考：专业组默认取建议值，但一线可自行改。所有候选人都跟着这个组走。
+// AI 建议只是参考：报单时专业组未定，一线点「生成建议」后选定真实组再分派，
+// 可以采纳建议也可以自行改。所有候选人都跟着这个组走。
 const selectedGroup = ref<string | undefined>(undefined)
 
 // 处理人一律是二线专家，且按「当前选定专业组」过滤——一线是分派操作人，不当处理人。
@@ -155,8 +156,9 @@ async function openRecommend(row: TicketItem): Promise<void> {
   recommendation.value = null
   targetAssignee.value = undefined
   adoptNote.value = ''
-  // 默认采纳 AI 建议组，但只是默认值——用户可随时改（建议不再是强制结论）
-  selectedGroup.value = row.group_code
+  // 报单时未定组，不预设成 unassigned（下拉里没有这个选项）；等推荐返回后
+  // 由一线确认：权限类锁账号组，普通单默认取建议组，均可再改。
+  selectedGroup.value = undefined
   drawerVisible.value = true
   recommendLoading.value = true
   try {
@@ -181,18 +183,27 @@ async function openRecommend(row: TicketItem): Promise<void> {
 }
 
 async function adopt(): Promise<void> {
-  if (!current.value || !targetAssignee.value) {
+  if (!current.value) return
+  if (!selectedGroup.value) {
+    ElMessage.warning('请先确认专业组：采纳 AI 建议或自行选择')
+    return
+  }
+  if (!targetAssignee.value) {
     ElMessage.warning('请选择处理人')
     return
   }
   adopting.value = true
   try {
-    const changedGroup = !!selectedGroup.value && selectedGroup.value !== current.value.group_code
+    // 定组发生在采纳这一步：把一线确认的组显式传给后端（后端禁止传 unassigned）
     await ticketApi.adopt(current.value.id, {
       assignee_id: targetAssignee.value,
-      group_code: selectedGroup.value ?? undefined,
+      group_code: selectedGroup.value,
       action: current.value.status === 'pending' ? 'adopt' : 'reassign',
-      note: adoptNote.value || (changedGroup ? '一线判定 AI 建议分组有误，已自行改组分派' : undefined),
+      note:
+        adoptNote.value ||
+        (current.value.group_code === 'unassigned'
+          ? `一线确认分派至${groups.value.find((g) => g.dict_key === selectedGroup.value)?.dict_value ?? selectedGroup.value}`
+          : undefined),
     })
     ElMessage.success('已分派，二线可在「二线复核 → 待二线处理」看到')
     drawerVisible.value = false
@@ -597,7 +608,7 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
                 {{
                   permissionLocked
                     ? '权限类工单固定由「账号权限」组处理，不能改派到其他组'
-                    : '默认取 AI 建议组；一线判断不准可自行改选，处理人列表随之更新'
+                    : '报单时未定组：采纳 AI 建议或自行选择，确认后才会写入工单'
                 }}
               </div>
             </el-form-item>

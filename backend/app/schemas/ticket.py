@@ -55,10 +55,13 @@ class TicketDetailOut(TicketOut):
 
 
 class TicketCreateIn(BaseModel):
+    """提单入参：没有专业组字段——报单阶段不分组，由一线在分派时定组。"""
+
     title: str = Field(min_length=1, max_length=200, description="常极短，如「上不去」")
     description: str | None = Field(default=None, max_length=2000)
-    group_code: str | None = Field(default=None, max_length=32, description="留空则按规则推荐")
-    reporter_id: int | None = None
+    reporter_id: int | None = Field(
+        default=None, description="仅批量导入路径可指定归属；报单人/管理员一律强制绑本人"
+    )
     reporter_campus: str | None = Field(default=None, max_length=32)
 
 

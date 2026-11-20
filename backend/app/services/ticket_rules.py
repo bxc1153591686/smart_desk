@@ -133,7 +133,13 @@ PERMISSION_KEYWORDS: tuple[str, ...] = (
     "入职",
 )
 
+# 报单阶段的专业组哨兵：报单人只描述问题，专业组未定；一线在分派台点「生成建议」
+# 后才选定真实组并落库。它刻意不写进 sys_dict 的 ticket_group 字典——否则会出现在
+# 一线的分组下拉里，被当成可派单的组；显示名走 GROUP_LABEL 兜底。
+UNASSIGNED = "unassigned"
+
 GROUP_LABEL: dict[str, str] = {
+    UNASSIGNED: "待定组",
     "desk": "桌面终端",
     "network": "网络通信",
     "app": "应用系统",
@@ -202,9 +208,7 @@ def is_permission_ticket(title: str | None, description: str | None) -> bool:
     return any(word in text for word in PERMISSION_KEYWORDS)
 
 
-def resolve_permission(
-    group_code: str | None, title: str | None, description: str | None
-) -> int:
+def resolve_permission(group_code: str | None, title: str | None, description: str | None) -> int:
     """权限类标记的唯一口径：账号权限组一律 1，其余组按标题/描述关键词再判。
 
     建单、改组、改派三处都走这里。分开写会漂移：建单时选了账号组→置 1，

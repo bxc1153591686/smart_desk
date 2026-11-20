@@ -141,8 +141,10 @@ async def download_import_template(_: CanSubmit) -> Response:
 
     模板不含「报单人账号」列：报单人/管理员导入时工单一律归登录人本人，
     谁导谁验收，不靠表格指定归属，也就不会出现填了不生效的困惑。
+    模板也不含「专业组」列：报单阶段不分组，由一线分派时定组。旧模板即使带
+    该列也会被解析层丢弃（建单入参已无此字段），不会造成"填了没生效"的错觉。
     """
-    content = "\ufeff标题,描述,专业组,园区\n打印机又坏了,前台打印机卡纸,desk,总部园区\n"
+    content = "\ufeff标题,描述,园区\n打印机又坏了,前台打印机卡纸,总部园区\n"
     return Response(
         content=content.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
