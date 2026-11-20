@@ -4,9 +4,11 @@
 所以查、改、跑都挂同一个权限；不给查看单独开口子，避免"能看不能跑"的半个角色。
 """
 
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi.responses import Response
 
 from app.core.deps import CurrentUser, DbSession, require_permission
 from app.core.response import ApiResponse, PageResult
@@ -88,6 +90,21 @@ async def run_detail(
     db: DbSession, _: CanRun, run_name: Annotated[str, Path(max_length=64)]
 ) -> ApiResponse[EvalRunOut]:
     return ApiResponse.ok(await EvalService(db).run_detail(run_name))
+
+
+@router.get("/runs/{run_name}/export", summary="导出本次评估结果（CSV，Excel 可直接打开）")
+async def export_csv(
+    db: DbSession, _: CanRun, run_name: Annotated[str, Path(max_length=64)]
+) -> Response:
+    content = await EvalService(db).export_csv(run_name)
+    # 文件名只保留 ASCII：中文名在 Content-Disposition 里跨浏览器/Excel 容易乱码，
+    # 运行名本身仍原样写在 CSV 第一行，不丢信息。
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", run_name).strip("_")[:40] or "run"
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="eval-{safe}.csv"'},
+    )
 
 
 @router.get("/runs", summary="最近运行批次（含本次参数，用于挑选对比）")

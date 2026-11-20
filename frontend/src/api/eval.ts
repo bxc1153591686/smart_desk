@@ -141,6 +141,19 @@ export interface EvalRunPayload {
   expand_query?: boolean
 }
 
+/** 下载评估 CSV：blob 走统一请求层拿 token，浏览器侧造一个临时 <a> 触发保存 */
+export async function downloadEvalCsv(runName: string): Promise<void> {
+  const blob = await evalApi.exportCsv(runName)
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `eval_${runName.replace(/[^\w\u4e00-\u9fa5-]+/g, '_')}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
 export const evalApi = {
   stats: () => request<EvalStats>({ url: '/eval/stats' }),
 
@@ -163,6 +176,14 @@ export const evalApi = {
   /** 10 条用例串行跑约 30~90 秒（避开模型限流），超时要放宽 */
   run: (data: EvalRunPayload) =>
     request<EvalRun>({ url: '/eval/run', method: 'post', data, timeout: 600000 }),
+
+  /** 导出一次运行的评估结果：口径随行落库，CSV 可直接贴进答辩材料 */
+  exportCsv: (runName: string) =>
+    request<Blob>({
+      url: `/eval/runs/${encodeURIComponent(runName)}/export`,
+      responseType: 'blob',
+      timeout: 60000,
+    }),
 
   runDetail: (runName: string) =>
     request<EvalRun>({ url: `/eval/runs/${encodeURIComponent(runName)}` }),

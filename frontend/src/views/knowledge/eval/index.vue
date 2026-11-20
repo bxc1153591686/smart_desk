@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, VideoPlay } from '@element-plus/icons-vue'
+import { Download, Plus, VideoPlay } from '@element-plus/icons-vue'
+
+import { restoreView, watchPersisted } from '@/composables/usePersistedView'
 
 import {
   evalApi,
+  downloadEvalCsv,
   type EvalCase,
   type EvalCasePayload,
   type EvalCompare,
@@ -30,11 +33,14 @@ const JUDGE: Record<string, { label: string; type: 'success' | 'danger' | 'info'
 }
 
 const stats = ref<EvalStats | null>(null)
-const filters = reactive({
-  keyword: '',
-  category: undefined as string | undefined,
-  enabled: undefined as number | undefined,
-})
+const filters = reactive(
+  restoreView('eval-filters', {
+    keyword: '',
+    category: undefined as string | undefined,
+    enabled: undefined as number | undefined,
+  }),
+)
+watchPersisted('eval-filters', filters)
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<EvalCase>(
   (p, size) =>
@@ -502,6 +508,13 @@ function pct(v: number): string {
             <span class="muted nowrap">{{ row.avg_cost_ms ? `${(row.avg_cost_ms / 1000).toFixed(1)}s` : '—' }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="操作" width="82" fixed="right">
+          <template #default="{ row }">
+            <el-button text size="small" :icon="Download" @click="downloadEvalCsv(row.run_name)">
+              导出
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </div>
 
@@ -578,8 +591,13 @@ function pct(v: number): string {
           </div>
         </div>
         <div class="result-meta">
-          耗时 {{ ((runResult.took_ms ?? 0) / 1000).toFixed(1) }}s ·
-          串行执行以避免模型限流 · 命中率目标 ≥ 75%
+          <span>
+            耗时 {{ ((runResult.took_ms ?? 0) / 1000).toFixed(1) }}s ·
+            串行执行以避免模型限流 · 命中率目标 ≥ 75%
+          </span>
+          <el-button text size="small" :icon="Download" @click="downloadEvalCsv(runResult.run_name)">
+            导出 CSV
+          </el-button>
         </div>
 
         <el-table :data="runResult.items" row-key="run_id" class="result-table">
@@ -842,6 +860,10 @@ function pct(v: number): string {
 }
 
 .result-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin: 10px 0 12px;
   color: var(--sd-text-sub);
   font-size: 12px;

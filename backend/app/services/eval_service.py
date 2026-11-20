@@ -23,6 +23,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import logging
 import time
 from datetime import datetime
@@ -403,6 +405,84 @@ class EvalService:
             out.last_grounded_rate = summary.grounded_rate
             out.last_top1_rate = summary.top1_rate
         return out
+
+    async def export_csv(self, run_name: str) -> str:
+        """导出一次运行的结果：一行一条用例，运行口径随行落，脱离系统也能解释数字。
+
+        用 BOM 头（utf-8-sig）而不是裸 utf-8：Excel 双击中文才不乱码。
+        单元格以 = + - @ 开头时前置单引号，避免被 Excel 当公式执行（CSV 注入）。
+        """
+        out = await self.run_detail(run_name)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "运行名称",
+                "导出时间",
+                "用例ID",
+                "类别",
+                "问题",
+                "预期检索",
+                "最低片段",
+                "最低资料",
+                "命中片段",
+                "命中资料",
+                "首位命中",
+                "首位已测",
+                "自动判定",
+                "资料不足",
+                "有依据",
+                "人工判定",
+                "回答",
+                "错误信息",
+                "引用编号",
+                "耗时(ms)",
+                "模型",
+                "检索方式",
+                "K",
+                "阈值",
+                "同义扩写",
+            ]
+        )
+        exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        for item in out.items:
+            nos = ",".join(
+                str(c.get("no")) for c in (item.citations or []) if isinstance(c, dict)
+            )
+            row = (
+                out.run_name,
+                exported_at,
+                item.case_id,
+                item.category,
+                item.question,
+                item.expected_hit,
+                item.min_chunks,
+                item.min_docs,
+                item.hit_chunks,
+                item.hit_docs,
+                "是" if item.top1_hit else "否",
+                "是" if item.top1_eval else "否",
+                "通过" if item.passed else "不通过",
+                "是" if item.insufficient else "否",
+                "是" if item.grounded else "否",
+                item.manual_judge,
+                item.answer,
+                item.error,
+                nos,
+                item.cost_ms,
+                item.model,
+                out.retrieval_mode,
+                out.top_k,
+                out.min_score,
+                "是" if out.expand_query else "否",
+            )
+            writer.writerow([self._csv_cell(v) for v in row])
+        return "\ufeff" + buf.getvalue()
+
+    @staticmethod
+    def _csv_cell(value: object) -> str:
+        text = "" if value is None else str(value)
+        return "'" + text if text.startswith(("=", "+", "-", "@")) else text
 
     # ------------------------------------------------------------------ 内部
     async def _summarize(
