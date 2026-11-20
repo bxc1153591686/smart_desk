@@ -28,6 +28,8 @@ from app.schemas.ticket import (
     RecommendOut,
     RedirectIn,
     ReplyIn,
+    ReplySuggestionOut,
+    TicketBrief,
     TicketCreateIn,
     TicketDetailOut,
     TicketImportCheckResult,
@@ -48,10 +50,8 @@ CanAssign = Annotated[CurrentUser, Depends(require_permission("ticket:assign"))]
 CanReview = Annotated[CurrentUser, Depends(require_permission("ticket:review"))]
 CanSubmit = Annotated[CurrentUser, Depends(require_permission("ticket:submit"))]
 CanConfirm = Annotated[CurrentUser, Depends(require_permission("ticket:confirm"))]
-# 提单：报单人用自己的 submit，一线/管理员仍可代录（assign）
-CanCreate = Annotated[
-    CurrentUser, Depends(require_any_permission("ticket:submit", "ticket:assign"))
-]
+# 提单与批量导入都只允许报单人/管理员（ticket:submit）：两者都归登录人名下，
+# 不给一线"代录"能力。工单归属在 Service 层强制绑 user.id，不靠模板传参。
 # 处理已指派工单：一线/主管靠 ticket:assign，二线靠 ticket:review。
 # 归属校验在 Service 里做，避免二线借 review 权限改派给别人的单。
 CanProcess = Annotated[
@@ -61,6 +61,11 @@ CanProcess = Annotated[
 # 不给二线完整 assign，避免它顺手采纳/批量确认权限类单。
 CanRedirect = Annotated[
     CurrentUser, Depends(require_any_permission("ticket:assign", "ticket:redirect"))
+]
+# 可指派人员名单是只读查询：一线分派、二线错分退回填「建议处理人」都要用。
+# 不能只挂 ticket:assign——二线没有它，打开错分退回弹窗就会被 403 拦掉。
+CanQueryAssignee = Annotated[
+    CurrentUser, Depends(require_any_permission("ticket:assign", "ticket:review"))
 ]
 
 
@@ -79,6 +84,8 @@ async def list_tickets(
         int | None, Query(description="按处理人过滤（二线待处理队列用）")
     ] = None,
     redirected: Annotated[int | None, Query(ge=0, le=1, description="只看/排除错分退回单")] = None,
+    date_from: Annotated[str | None, Query(description="提单日期起 YYYY-MM-DD（含当天）")] = None,
+    date_to: Annotated[str | None, Query(description="提单日期止 YYYY-MM-DD（含当天）")] = None,
 ) -> ApiResponse[PageResult[TicketOut]]:
     items, total = await TicketService(db).list_tickets(
         viewer=user,
@@ -92,6 +99,8 @@ async def list_tickets(
         batch_id=batch_id,
         assignee_id=assignee_id,
         redirected=redirected,
+        date_from=date_from,
+        date_to=date_to,
     )
     return ApiResponse.ok(
         PageResult(items=items, total=total, page=page.page, page_size=page.page_size)
@@ -127,16 +136,13 @@ async def confirm_batch(
 
 
 @router.get("/import/template", summary="下载工单导入模板（CSV）")
-async def download_import_template(_: CanAssign) -> Response:
+async def download_import_template(_: CanSubmit) -> Response:
     """表头同时给中英文，用户照着填即可；BOM 让 Excel 直接认中文不乱码。
 
-    报单人账号列：填系统里的报单人登录名（reporter/reporter02/reporter03），
-    导入后该单会归到此人，由他验收确认；留空则归到导入人（一线代录）。
+    模板不含「报单人账号」列：报单人/管理员导入时工单一律归登录人本人，
+    谁导谁验收，不靠表格指定归属，也就不会出现填了不生效的困惑。
     """
-    content = (
-        "\ufeff标题,描述,专业组,园区,报单人账号\n"
-        "打印机又坏了,前台打印机卡纸,desk,总部园区,reporter\n"
-    )
+    content = "\ufeff标题,描述,专业组,园区\n打印机又坏了,前台打印机卡纸,desk,总部园区\n"
     return Response(
         content=content.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
@@ -148,7 +154,7 @@ async def download_import_template(_: CanAssign) -> Response:
 async def check_ticket_import(
     file: Annotated[UploadFile, File(description="CSV 或 XLSX 文件")],
     db: DbSession,
-    _: CanAssign,
+    _: CanSubmit,
 ) -> ApiResponse["TicketImportCheckResult"]:
     data = await file.read()
     if len(data) > 5 * 1024 * 1024:
@@ -161,7 +167,7 @@ async def check_ticket_import(
 async def import_tickets(
     file: Annotated[UploadFile, File(description="CSV 或 XLSX 文件")],
     db: DbSession,
-    user: CanAssign,
+    user: CanSubmit,
     request: Request,
 ) -> ApiResponse[TicketImportResult]:
     data = await file.read()
@@ -177,7 +183,7 @@ async def import_tickets(
 @router.get("/assignees", summary="可指派人员（分派台选人用）")
 async def list_assignees(
     db: DbSession,
-    _: CanAssign,
+    _: CanQueryAssignee,
     role_code: Annotated[str | None, Query(description="限定角色，如 secondline")] = None,
     group_code: Annotated[str | None, Query(description="按专业组过滤二线（expert_group）")] = None,
 ) -> ApiResponse[list[AssigneeOut]]:
@@ -189,9 +195,17 @@ async def get_ticket(ticket_id: int, db: DbSession, _: CanView) -> ApiResponse[T
     return ApiResponse.ok(await TicketService(db).get_ticket(ticket_id))
 
 
-@router.post("", summary="新建工单（报单人提交 / 一线代录）")
+@router.get("/{ticket_id}/history-replies", summary="同类工单历史回复参考（回复弹窗用）")
+async def history_replies(
+    ticket_id: int, db: DbSession, user: CanView
+) -> ApiResponse[list[TicketBrief]]:
+    # 只读参考：不写 recommend 事件，也不改工单状态。
+    return ApiResponse.ok(await TicketService(db).history_replies(ticket_id, user))
+
+
+@router.post("", summary="报单人提交报修单")
 async def create_ticket(
-    data: TicketCreateIn, db: DbSession, user: CanCreate, request: Request
+    data: TicketCreateIn, db: DbSession, user: CanSubmit, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(await TicketService(db).create(data, user, client_ip(request)))
 
@@ -235,6 +249,13 @@ async def start(
     ticket_id: int, db: DbSession, user: CanProcess, request: Request
 ) -> ApiResponse[TicketOut]:
     return ApiResponse.ok(await TicketService(db).start(ticket_id, user, client_ip(request)))
+
+
+@router.post("/{ticket_id}/suggest-reply", summary="AI 生成回复草稿（人工确认后才提交）")
+async def suggest_reply(
+    ticket_id: int, db: DbSession, user: CanProcess
+) -> ApiResponse[ReplySuggestionOut]:
+    return ApiResponse.ok(await TicketService(db).suggest_reply(ticket_id, user))
 
 
 @router.post("/{ticket_id}/reply", summary="按历史方案回复")

@@ -11,6 +11,7 @@ export interface TicketItem {
   status: string
   is_permission: number
   is_redirected: number
+  is_returned: number
   batch_id: number | null
   assignee_id: number | null
   assignee_name: string | null
@@ -48,6 +49,21 @@ export interface HistoryItem {
   group_code: string
   closed_at: string | null
   reply_excerpt: string | null
+}
+
+export interface ReplySuggestion {
+  draft: string
+  citations: Array<{
+    no: number
+    doc_name: string
+    label: string
+    excerpt: string
+    score: number
+  }>
+  grounded: boolean
+  insufficient: boolean
+  note: string | null
+  trace_url: string | null
 }
 
 export interface RecommendResult {
@@ -123,6 +139,8 @@ export interface TicketQuery {
   batch_id?: number
   assignee_id?: number
   redirected?: number
+  date_from?: string
+  date_to?: string
 }
 
 export interface RedirectParams {
@@ -143,6 +161,15 @@ export const ticketApi = {
     }),
 
   detail: (id: number) => request<TicketDetail>({ url: `/tickets/${id}` }),
+  historyReplies: (id: number) => request<HistoryItem[]>({ url: `/tickets/${id}/history-replies` }),
+  suggestReply: (id: number) =>
+    request<ReplySuggestion>({
+      url: `/tickets/${id}/suggest-reply`,
+      method: 'post',
+      // AI 草稿要走 RAG 检索 + 大模型生成，后端 llm_timeout=60s；
+      // 全局 15s 会在模型慢时误报 timeout，这里单独放宽到 90s。
+      timeout: 90_000,
+    }),
 
   create: (data: { title: string; description?: string; reporter_campus?: string; group_code?: string }) =>
     request<TicketItem>({ url: '/tickets', method: 'post', data }),

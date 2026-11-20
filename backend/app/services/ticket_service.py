@@ -9,20 +9,22 @@
 - 合并不自动生效 → 扫描只产出 candidate 批次，`confirm_batch()` 由人确认后才 confirmed。
 """
 
+import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.tracing import AgentTrace, trace_url
+from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.batch import BizTicketBatch
-from app.models.faq import BizFaqCandidate
 from app.models.ticket import BizTicket
 from app.models.ticket_event import BizTicketEvent
+from app.rag import pipeline
 from app.repositories.dict_repo import DictRepository
-from app.repositories.faq_repo import FaqRepository
 from app.repositories.role_repo import RoleRepository
 from app.repositories.ticket_repo import TicketRepository
 from app.repositories.user_repo import UserRepository
@@ -36,6 +38,7 @@ from app.schemas.ticket import (
     RecommendOut,
     RedirectIn,
     ReplyIn,
+    ReplySuggestionOut,
     TicketBrief,
     TicketCreateIn,
     TicketDetailOut,
@@ -45,6 +48,8 @@ from app.schemas.ticket import (
     TicketUpdateIn,
 )
 from app.services import op_log_service, ticket_rules
+from app.services.faq_search import merge_faq_hits, search_faq
+from app.services.kb_service import KbService
 from app.services.ticket_rules import GROUP_LABEL, Recommendation
 from app.utils.desensitize import mask_name
 
@@ -64,6 +69,9 @@ STATUS_LABEL = {
 SECOND_LINE_ROLE = "secondline"
 FRONTLINE_ROLE = "frontline"
 REPORTER_ROLE = "reporter"
+ADMIN_ROLE = "admin"
+
+logger = logging.getLogger(__name__)
 
 
 class TicketService:
@@ -73,7 +81,6 @@ class TicketService:
         self.users = UserRepository(db)
         self.roles = RoleRepository(db)
         self.dicts = DictRepository(db)
-        self.faqs = FaqRepository(db)
 
     # ------------------------------------------------------------------ 出参转换
     async def _group_map(self) -> dict[str, str]:
@@ -96,6 +103,7 @@ class TicketService:
             status=t.status,
             is_permission=t.is_permission,
             is_redirected=t.is_redirected,
+            is_returned=t.is_returned,
             batch_id=t.batch_id,
             assignee_id=t.assignee_id,
             assignee_name=mask_name(names.get(t.assignee_id)) if t.assignee_id else None,
@@ -110,8 +118,8 @@ class TicketService:
     async def list_tickets(
         self, *, offset: int, limit: int, viewer: CurrentUser | None = None, **filters
     ) -> tuple[list[TicketOut], int]:
-        # 二线按负责类别隔离：无论前端传什么 group_code，服务端都强制锁定为自己的组。
-        # 五个二线各管一类，不能靠前端自觉——否则网络通信专家能看到/处理桌面终端的单。
+        # 按角色强制隔离：二线锁自己的专业组，报单人只看自己提的单。
+        # 都在服务端覆盖前端传参，避免改个查询参数就能看别人的单。
         if viewer is not None and viewer.role_code == SECOND_LINE_ROLE and viewer.expert_group:
             filters["group_code"] = viewer.expert_group
         if viewer is not None and viewer.role_code == REPORTER_ROLE:
@@ -174,9 +182,11 @@ class TicketService:
             raise BizException(ErrorCode.PARAM_INVALID, "无法判定专业组，请手工选择后再提交")
         await self._ensure_group(group_code)
 
-        # 报单人提单强制绑本人：不让它通过 reporter_id 参数替别人报单、更替别人验收。
-        # 一线代录仍可指定 reporter_id（他们本来就是替员工录入）。
-        reporter_id = user.id if user.role_code == REPORTER_ROLE else (data.reporter_id or user.id)
+        # 报单人/管理员提单都强制绑本人：不让它通过 reporter_id 参数替别人报单、
+        # 更替别人验收。批量导入（一线操作）会显式传模板里的 reporter_id，
+        # 只有这条路径保留指定归属的能力。
+        direct_reporter = user.role_code in (REPORTER_ROLE, ADMIN_ROLE)
+        reporter_id = user.id if direct_reporter else (data.reporter_id or user.id)
         ticket = BizTicket(
             ticket_no=await self._new_no(),
             title=data.title,
@@ -284,6 +294,8 @@ class TicketService:
             for row in rows
         ]
         existing = await self.repo.find_duplicates(keys)
+        # 工单归属一律归登录人：报单人/管理员导入都算自己报的、自己验收。
+        # 模板已去掉「报单人账号」列，旧模板即使带该列也忽略，不让人以为能指定归属。
         errors: list[TicketImportError] = []
         ticket_nos: list[str] = []
         skipped: list[str] = []
@@ -424,6 +436,64 @@ class TicketService:
             history=history,
         )
 
+    async def history_replies(self, ticket_id: int, viewer: CurrentUser) -> list[TicketBrief]:
+        """回复弹窗的同类历史方案参考：只读，不写事件、不改状态。
+
+        和 recommend 的区别是这里不产生分派建议事件——演示时点开回复弹窗不应在
+        事件流里堆一堆 recommend 记录，更不能让人误以为工单被重新推荐过。
+        以工单**最终专业组**为准（一线可能改过 AI 建议组），关键词仍取规则命中。
+        """
+        ticket = await self._require(ticket_id)
+        self._guard_expert_group(ticket, viewer, "查看历史回复")
+        rec = ticket_rules.recommend(ticket.title, ticket.description)
+        return await self._history(ticket, rec, group=ticket.group_code)
+
+    async def suggest_reply(self, ticket_id: int, user: CurrentUser) -> ReplySuggestionOut:
+        """基于知识库 + 生效 FAQ + 历史方案，生成一份**待人工确认**的回复草稿。
+
+        和知识问答的区别：不建会话、不落问答消息、不写工单事件——回复草稿是给处理人
+        参考的，提交与否由人点 reply 决定。任一环节失败只降级为空草稿 + 提示，
+        绝不让"AI 帮写"反过来卡住人工手写回复。
+        """
+        ticket = await self._require(ticket_id)
+        self._guard_assignee(ticket, user, "生成建议回复")
+        self._guard_expert_group(ticket, user, "生成建议回复")
+
+        question = (
+            f"{ticket.title or ''}。{ticket.description or ''}".strip(" 。") or ticket.ticket_no
+        )
+        trace = AgentTrace(agent_id="reply_suggest", question=question[:500])
+        try:
+            with trace.span("rag_search", detail="知识库 + FAQ 同池检索"):
+                search = await KbService(self.db).search(question, settings.rag_top_k, None)
+                faq_hits = await search_faq(question, self.db, settings.rag_top_k)
+                hits = merge_faq_hits(search.hits, faq_hits, settings.rag_top_k)
+            with trace.span("llm_generate", detail="生成带引用的回复草稿"):
+                rag = await pipeline.answer(question, hits)
+            trace.finish(
+                outputs={
+                    "grounded": rag.grounded,
+                    "insufficient": rag.insufficient,
+                    "hits": len(hits),
+                }
+            )
+            return ReplySuggestionOut(
+                draft=rag.answer,
+                citations=[c.to_dict() for c in rag.citations],
+                grounded=rag.grounded,
+                insufficient=rag.insufficient,
+                note=rag.note,
+                trace_url=trace_url(trace.run_id),
+            )
+        except Exception as exc:  # noqa: BLE001 - 生成是增强项，异常必须降级
+            logger.warning("回复建议生成降级：ticket=%s err=%s", ticket.ticket_no, exc)
+            trace.finish(error=str(exc))
+            return ReplySuggestionOut(
+                draft="",
+                note=f"生成建议失败，请手写回复（{exc}）"[:300],
+                trace_url=trace_url(trace.run_id),
+            )
+
     async def adopt(
         self, ticket_id: int, data: AdoptIn, user: CurrentUser, ip: str | None
     ) -> TicketOut:
@@ -538,6 +608,22 @@ class TicketService:
         if data.suggest_group_code:
             await self._ensure_group(data.suggest_group_code)
 
+        # 建议回退到谁/哪个组：把 id/code 连同可读姓名一起存进事件 payload，
+        # 否则一线在详情里只看到一串 id，不知道当初建议派给谁。
+        suggest_assignee_name = None
+        if data.suggest_assignee_id:
+            suggested = await self.users.get_by_id(data.suggest_assignee_id)
+            if suggested is not None:
+                suggest_assignee_name = self._raw_name(suggested)
+        suggest_group_name = None
+        if data.suggest_group_code:
+            groups_for_payload = await self._group_map()
+            suggest_group_name = (
+                groups_for_payload.get(data.suggest_group_code)
+                or GROUP_LABEL.get(data.suggest_group_code)
+                or data.suggest_group_code
+            )
+
         from_status = ticket.status
         ticket.status = "pending"
         ticket.assignee_id = None
@@ -554,7 +640,9 @@ class TicketService:
                     "to": "pending",
                     "reason": data.reason,
                     "suggest_group_code": data.suggest_group_code,
+                    "suggest_group_name": suggest_group_name,
                     "suggest_assignee_id": data.suggest_assignee_id,
+                    "suggest_assignee_name": suggest_assignee_name,
                 },
             )
         )
@@ -597,7 +685,8 @@ class TicketService:
         self._guard_assignee(ticket, user, "回复")
         self._guard_expert_group(ticket, user, "回复")
         # 回复内容进事件而不进工单表：回复可以多次修订，工单表只保留最终状态
-        self._transition(ticket, "replied", "reply", user, data.content)
+        # 二线写完方案直接进入待报单人确认，不再经过"提交复核/待复核"这道自检
+        self._transition(ticket, "pending_confirm", "reply", user, data.content)
         await op_log_service.record(
             self.db,
             user,
@@ -612,41 +701,76 @@ class TicketService:
     async def confirm(
         self, ticket_id: int, data: EffectivenessIn, user: CurrentUser, ip: str | None
     ) -> TicketOut:
-        """报单人验收：有效关单，无效带反馈退回原二线本人重做。
+        """报修验收：有效关单，无效带反馈退回原二线本人重做。
 
-        判定权只属于报单人本人——后端硬校验 reporter_id == user.id，管理员也不能代判。
-        无效时保留原处理人、状态回 assigned、不改派不换人，红标靠事件里 effective=False
-        与反馈原因体现，让二线一眼看到"用户说没解决，按反馈重做"。
+        验收权限：报单人只能验自己提的单；管理员可验任意单（功能最全），
+        但无论谁验，事件里都同时记下「报单人」和「验收人」两个身份，
+        管理员代验时明确标注，便于事后追溯是谁替谁做的判定。
+        无效时保留原处理人、状态回 assigned、不改派不换人，红标靠事件里
+        effective=False 与反馈原因体现，让二线一眼看到"用户说没解决，按反馈重做"。
+
+        FAQ 沉淀不归验收人：报单人是厂里员工，只负责验收，不懂什么值得沉淀。
+        故 faq_candidate 在服务端强制置 False，前端也不再暴露该勾选项；
+        沉淀候选由服务方（二线/主管）在别处发起，避免抓接口绕过权限。
         """
         ticket = await self._require(ticket_id)
         self._guard(ticket, {"pending_confirm"}, "验收确认")
-        # 判定权只属于报单人本人：连管理员都不能代判，故不按角色放行。
-        if ticket.reporter_id != user.id:
-            raise BizException(ErrorCode.FORBIDDEN, "只能验收自己提交的工单，管理员也不能代判", 403)
+        # 验收权：管理员可验任意单；其他角色（报单人）只能验自己的单。
+        is_admin = user.role_code == ADMIN_ROLE
+        if not is_admin and ticket.reporter_id != user.id:
+            raise BizException(ErrorCode.FORBIDDEN, "只能验收自己提交的工单", 403)
         if not data.effective and not (data.reason or "").strip():
             raise BizException(ErrorCode.PARAM_INVALID, "反馈无效时必须填写原因")
 
+        # 审计三要素：报单人是谁、验收人是谁、是否管理员代验。
+        # 姓名取真实值存进事件快照（出参才脱敏），保证事后追溯不因改名而失真。
+        names = await self._names([ticket])
+        reporter_name = names.get(ticket.reporter_id) if ticket.reporter_id else None
+        verifier_name = self._raw_name(user)
+        same_person = ticket.reporter_id == user.id
+        audit = {
+            "reporter_id": ticket.reporter_id,
+            "reporter_name": reporter_name,
+            "verifier_id": user.id,
+            "verifier_name": verifier_name,
+            "verified_by_admin": is_admin and not same_person,
+        }
+        # FAQ 沉淀权不归验收人：无论前端/接口传什么，这里一律不接受，
+        # 防止抓接口绕过。沉淀候选由服务方在别的入口发起。
+        faq_candidate = False
+
         if data.effective:
+            who = "报单人本人" if same_person else f"管理员 {verifier_name} 代验"
             self._transition(
                 ticket,
                 "closed",
                 "confirm",
                 user,
-                data.note or "报单人确认：问题已解决",
-                payload={"effective": True, "reason": None, "faq_candidate": data.faq_candidate},
+                data.note or f"{who}确认：问题已解决",
+                payload={
+                    "effective": True,
+                    "reason": None,
+                    "faq_candidate": faq_candidate,
+                    **audit,
+                },
             )
         else:
+            who = "报单人" if same_person else f"管理员 {verifier_name} 代验"
+            # 打上"退回重做"标记并保留原处理人，让二线在列表一眼识别
+            # 这是用户验收打回的单，而不是新分派的单。
+            ticket.is_returned = 1
             self._transition(
                 ticket,
                 "assigned",
                 "confirm",
                 user,
-                data.note or f"报单人反馈未解决，退回本人重做：{data.reason}",
+                data.note or f"{who}反馈未解决，退回本人重做：{data.reason}",
                 payload={
                     "effective": False,
                     "reason": data.reason,
                     "faq_candidate": False,
                     "return_to": "assigned",
+                    **audit,
                 },
             )
         await op_log_service.record(
@@ -655,34 +779,9 @@ class TicketService:
             module="ticket",
             action="confirm",
             target=f"ticket:{ticket.ticket_no}",
-            detail={"effective": data.effective, "reason": data.reason},
+            detail={"effective": data.effective, "reason": data.reason, **audit},
             ip=ip,
         )
-
-        if data.effective and data.faq_candidate:
-            # 只沉淀「确认有效」的处理方案；候选状态一律 pending，生效必须另由 faq:confirm 人工复核
-            await self.db.flush()
-            events = await self.repo.list_events(ticket_id)
-            replies = [e for e in events if e.action == "reply"]
-            self.faqs.add(
-                BizFaqCandidate(
-                    title=ticket.title,
-                    content=(replies[-1].summary if replies else None)
-                    or data.note
-                    or "（原工单未留回复原文，请复核时补全处理方案）",
-                    source_event_ids=[e.id for e in (replies or events[-1:])],
-                    status="pending",
-                    proposer_id=user.id,
-                )
-            )
-            await op_log_service.record(
-                self.db,
-                user,
-                module="faq",
-                action="propose-from-ticket",
-                target=f"ticket:{ticket.ticket_no}",
-                ip=ip,
-            )
 
         await self.db.commit()
         return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
@@ -909,8 +1008,11 @@ class TicketService:
             )
         )
 
-    async def _history(self, ticket: BizTicket, rec: Recommendation) -> list[TicketBrief]:
-        group = rec.group_code or ticket.group_code
+    async def _history(
+        self, ticket: BizTicket, rec: Recommendation, group: str | None = None
+    ) -> list[TicketBrief]:
+        # group 可显式指定：回复弹窗按工单最终专业组取历史，不受 AI 建议组漂移影响。
+        group = group or rec.group_code or ticket.group_code
         keywords = rec.candidates[0].hits if rec.candidates else []
         rows = await self.repo.closed_history(
             group_code=group, keywords=keywords, exclude_id=ticket.id

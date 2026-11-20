@@ -1,6 +1,6 @@
 """工单与批次数据访问。状态流转校验不在这里——它需要角色与 is_permission，属 Service。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,8 +40,17 @@ class TicketRepository:
         assignee_id: int | None = None,
         reporter_id: int | None = None,
         redirected: int | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
     ) -> tuple[list[BizTicket], int]:
         conds = [BizTicket.is_deleted == 0]
+        # 提单日期范围（按 create_at）：起止为 YYYY-MM-DD，半开区间
+        # [date_from 00:00, date_to+1 00:00)，保证结束当天全天都算进来。
+        if date_from:
+            conds.append(BizTicket.create_at >= datetime.strptime(date_from, "%Y-%m-%d"))
+        if date_to:
+            next_day = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
+            conds.append(BizTicket.create_at < next_day)
         if status:
             conds.append(BizTicket.status == status)
         if redirected is not None:
@@ -78,11 +87,11 @@ class TicketRepository:
             await self.db.execute(
                 _alive()
                 .where(*conds)
-                # 错分退回单优先（红标置顶），其余按旧单优先：积压越久越该先处理
+                # 一律按创建时间倒序：最新提交/最新变动的单排在最前，
+                # 便于验证"刚建的工单一线立刻能看到"。同秒按 id 倒序兜底。
                 .order_by(
-                    BizTicket.is_redirected.desc(),
-                    BizTicket.create_at.asc(),
-                    BizTicket.id.asc(),
+                    BizTicket.create_at.desc(),
+                    BizTicket.id.desc(),
                 )
                 .offset(offset)
                 .limit(limit)

@@ -57,6 +57,14 @@ class BizTicket(Base, PkMixin, TimestampMixin, SoftDeleteMixin):
         server_default="0",
         comment="1 曾被二线判错分退回，一线队列红标",
     )
+    # 1 = 曾被报单人验收判无效而退回二线重做。状态回 assigned、保留原处理人，
+    # 但保留标记让二线一眼看到"这是用户打回的、按反馈重做"，避免和新分派的单混淆。
+    is_returned: Mapped[int] = mapped_column(
+        SmallInteger,
+        default=0,
+        server_default="0",
+        comment="1 曾被报单人验收判无效退回二线重做",
+    )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, comment="关闭时间，算处理时长用")
 
     __table_args__ = (

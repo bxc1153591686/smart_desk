@@ -39,6 +39,7 @@ class TicketOut(BaseModel):
     status: str
     is_permission: int
     is_redirected: int = Field(default=0, description="1 曾被二线判错分退回")
+    is_returned: int = Field(default=0, description="1 曾被报单人验收判无效退回二线重做")
     batch_id: int | None = None
     assignee_id: int | None = None
     assignee_name: str | None = Field(default=None, description="已脱敏")
@@ -104,6 +105,17 @@ class RedirectIn(BaseModel):
 
 class ReplyIn(BaseModel):
     content: str = Field(min_length=1, max_length=2000, description="按历史方案回复的内容")
+
+
+class ReplySuggestionOut(BaseModel):
+    """回复草稿建议：AI 只出草稿，人工确认/修改后才由 reply 接口提交。"""
+
+    draft: str = Field(description="带引用编号的回复草稿；资料不足时是固定提示话术")
+    citations: list[dict] = Field(default_factory=list, description="可核对的引用片段")
+    grounded: bool = Field(default=False, description="是否真正引用了资料")
+    insufficient: bool = Field(default=False, description="检索是否判定资料不足")
+    note: str | None = Field(default=None, description="降级/不足原因等技术提示")
+    trace_url: str | None = Field(default=None, description="LangSmith trace 深链（可选）")
 
 
 class EffectivenessIn(BaseModel):
