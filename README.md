@@ -78,6 +78,30 @@ cp .env.example .env      # 填入本机 MySQL 口令、模型 key、LangSmith k
 不替你判断"这端口能不能杀"。前端用 `--strictPort` 启动：5173 被占就让 vite 直接失败，
 免得它悄悄换到 5174 而健康检查查的是别的进程。
 
+### 环境自检与本地数据
+
+换机器或接手环境时先自检，别靠"重启试试"：
+
+```bash
+cd backend
+uv run python -m scripts.check_env             # 全量：配置/MySQL/迁移/表/向量索引/embedding/LLM/图检索/数据量
+uv run python -m scripts.check_env --offline   # 无网或不想花 token，只查本地
+uv run python -m scripts.check_env --json      # 机器可读；退出码 0 = 环境可用
+```
+
+每项都给结论 + 修复方向（迁移落后会直接提示 `uv run alembic upgrade head`），
+最后一行是总判断。向量索引与库内片段数不一致时会告警，提醒重建索引而不是让你去猜召回为什么变差。
+
+联调数据一条命令摆好（四步各自幂等，重复执行不会造重复数据）：
+
+```bash
+cd backend
+uv run python -m scripts.seed_dev_data              # 历史工单 + 处理人纠偏 + FAQ 指引 + 待复核候选
+uv run python -m scripts.seed_dev_data --skip-api   # 后端没起时只跑库内两步
+```
+
+后两步要登录走接口，因此要求后端已在 8000 运行；探测不到就跳过并提示，不中断前两步。
+
 ### 手工启动（调试单个服务时）
 
 ```bash

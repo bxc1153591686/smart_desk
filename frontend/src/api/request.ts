@@ -67,6 +67,29 @@ async function refreshToken(): Promise<boolean> {
   }
 }
 
+/** 没有响应体时（超时、断网、网关错误），axios 给的是英文，换成能照着处理的中文 */
+function describeTransportError(error: AxiosError, fallback: string): string {
+  const code = error.code
+  if (code === 'ECONNABORTED' || error.message.includes('timeout')) {
+    const ms = (error.config?.timeout as number | undefined) ?? 15000
+    const seconds = Math.round(ms / 1000)
+    return `请求超时（${seconds} 秒）：服务响应过慢，请稍后重试；AI 类操作可换更快的模型或把问题问小一点`
+  }
+  if (code === 'ERR_NETWORK') {
+    return '连不上后端服务：请确认后端已启动（默认 127.0.0.1:8000），或检查代理设置'
+  }
+  const status = error.response?.status
+  // 后端给了业务说明就以它为准，别用状态码把它盖掉
+  if (fallback) return fallback
+  if (status === 502 || status === 504) {
+    return `网关无响应（HTTP ${status}）：后端可能正在重启或已退出，请稍后再试`
+  }
+  if (status && status >= 500) {
+    return `服务端异常（HTTP ${status}）：请查看后端日志定位具体错误`
+  }
+  return '网络异常'
+}
+
 http.interceptors.response.use(
   (resp) => {
     const body = resp.data as ApiResponse<unknown>
@@ -107,7 +130,7 @@ http.interceptors.response.use(
       return Promise.reject(new Error(body?.msg || 'unauthorized'))
     }
 
-    ElMessage.error(body?.msg || error.message || '网络异常')
+    ElMessage.error(describeTransportError(error, body?.msg || ''))
     return Promise.reject(error)
   },
 )
