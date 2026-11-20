@@ -6,15 +6,19 @@ import { systemApi } from '@/api/system'
 import type { RoleItem, UserItem } from '@/api/types'
 import { userApi } from '@/api/user'
 import { usePagination } from '@/composables/usePagination'
+import { restoreView, watchPersisted } from '@/composables/usePersistedView'
 import { formatTime } from '@/utils/format'
 
 const roles = ref<RoleItem[]>([])
 
-const filters = reactive<{ keyword: string; role_id: number | undefined; status: number | undefined }>({
-  keyword: '',
-  role_id: undefined,
-  status: undefined,
-})
+const filters = reactive(
+  restoreView('user-filters', {
+    keyword: '',
+    role_id: undefined as number | undefined,
+    status: undefined as number | undefined,
+  }),
+)
+watchPersisted('user-filters', filters)
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<UserItem>(
   (p, size) =>

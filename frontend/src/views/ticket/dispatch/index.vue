@@ -3,9 +3,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { systemApi } from '@/api/system'
-import { ticketApi, type Assignee, type BatchItem, type RecommendResult, type TicketDetail, type TicketImportCheck, type TicketImportResult, type TicketItem, type TicketStats } from '@/api/ticket'
+import { ticketApi, type Assignee, type BatchItem, type HistoryItem, type ReplySuggestion, type RecommendResult, type TicketDetail, type TicketItem, type TicketStats } from '@/api/ticket'
 import type { DictItem } from '@/api/types'
+import TicketReworkTag from '@/components/TicketReworkTag.vue'
 import { usePagination } from '@/composables/usePagination'
+import { restoreView, watchPersisted } from '@/composables/usePersistedView'
 import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 
@@ -50,13 +52,26 @@ const groups = ref<DictItem[]>([])
 const assignees = ref<Assignee[]>([])
 const batches = ref<BatchItem[]>([])
 
-const filters = reactive({
-  status: 'pending' as string | undefined,
-  group_code: undefined as string | undefined,
-  keyword: '',
-  is_permission: undefined as number | undefined,
-  redirected: undefined as number | undefined,
-})
+const filters = reactive(
+  restoreView('dispatch-filters', {
+    status: 'pending' as string | undefined,
+    group_code: undefined as string | undefined,
+    keyword: '',
+    is_permission: undefined as number | undefined,
+    redirected: undefined as number | undefined,
+    date_from: '' as string,
+    date_to: '' as string,
+  }),
+)
+// 筛选条件按账号记住：切走再回来 / F5 停在上次的筛选
+watchPersisted('dispatch-filters', filters)
+
+// 两个独立日期框：按 YYYY-MM-DD 字符串比较，禁止选出「起晚于止」的反向区间
+function fmtDay(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const disableStartAfterEnd = (d: Date) => !!filters.date_to && fmtDay(d) > filters.date_to
+const disableEndBeforeStart = (d: Date) => !!filters.date_from && fmtDay(d) < filters.date_from
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<TicketItem>((p, size) =>
   ticketApi.list({
@@ -67,6 +82,8 @@ const { page, pageSize, total, rows, loading, load, reset } = usePagination<Tick
     keyword: filters.keyword || undefined,
     is_permission: filters.is_permission,
     redirected: filters.redirected,
+    date_from: filters.date_from || undefined,
+    date_to: filters.date_to || undefined,
   }),
 )
 
@@ -95,6 +112,8 @@ function resetFilters(): void {
   filters.keyword = ''
   filters.is_permission = undefined
   filters.redirected = undefined
+  filters.date_from = ''
+  filters.date_to = ''
   reset()
 }
 
@@ -176,11 +195,53 @@ const handleVisible = ref(false)
 const handleSubmitting = ref(false)
 const handleRow = ref<TicketItem | null>(null)
 const replyContent = ref('')
+const historyReplies = ref<HistoryItem[]>([])
+const historyLoading = ref(false)
+const suggestLoading = ref(false)
+const suggestion = ref<ReplySuggestion | null>(null)
 
 function openHandle(row: TicketItem): void {
   handleRow.value = row
   replyContent.value = ''
+  historyReplies.value = []
+  suggestion.value = null
+  historyLoading.value = true
   handleVisible.value = true
+  void ticketApi
+    .historyReplies(row.id)
+    .then((list) => {
+      historyReplies.value = list
+    })
+    .catch(() => {
+      historyReplies.value = []
+    })
+    .finally(() => {
+      historyLoading.value = false
+    })
+}
+
+function adoptHistoryReply(item: HistoryItem): void {
+  if (item.reply_excerpt) replyContent.value = item.reply_excerpt
+}
+
+async function generateSuggestion(): Promise<void> {
+  if (!handleRow.value || suggestLoading.value) return
+  suggestLoading.value = true
+  suggestion.value = null
+  try {
+    const result = await ticketApi.suggestReply(handleRow.value.id)
+    suggestion.value = result
+    if (result.draft && !result.insufficient) {
+      replyContent.value = result.draft
+      ElMessage.success('已生成建议草稿，请核对后再提交')
+    } else {
+      ElMessage.warning('资料不足，未生成草稿，请手写或参考下方历史回复')
+    }
+  } catch {
+    ElMessage.warning('AI 生成失败，请手写回复或参考历史方案')
+  } finally {
+    suggestLoading.value = false
+  }
 }
 
 async function doReply(): Promise<void> {
@@ -201,137 +262,6 @@ async function doReply(): Promise<void> {
   }
 }
 
-
-// ---------------- 批量导入 ----------------
-interface ImportFileItem {
-  uid: number
-  file: File
-  check: TicketImportCheck | null
-  checking: boolean
-  error: string | null
-  result: TicketImportResult | null
-}
-
-const MAX_IMPORT_FILES = 10
-const MAX_IMPORT_BYTES = 5 * 1024 * 1024
-const importVisible = ref(false)
-const importFiles = ref<ImportFileItem[]>([])
-const importSeq = ref(0)
-const checkingCount = computed(() => importFiles.value.filter((f) => f.checking).length)
-const importAggregate = computed(() => {
-  const results = importFiles.value.flatMap((f) => (f.result ? [f.result] : []))
-  return {
-    total: results.reduce((s, r) => s + r.total, 0),
-    created: results.reduce((s, r) => s + r.created, 0),
-    failed: results.reduce((s, r) => s + r.failed, 0),
-    errors: importFiles.value.flatMap((f) =>
-      (f.result?.errors ?? []).map((e) => ({ ...e, reason: `${f.file.name} 第 ${e.row} 行：${e.reason}` })),
-    ),
-  }
-})
-const importing = ref(false)
-
-function openImport(): void {
-  importFiles.value = []
-  importVisible.value = true
-}
-
-function clearImportResults(): void {
-  importFiles.value.forEach((f) => {
-    f.result = null
-  })
-}
-
-async function onPickChange(uploadFile: { raw: File }): Promise<void> {
-  const file = uploadFile.raw
-  if (!/\.(csv|xlsx|xlsm)$/i.test(file.name)) {
-    ElMessage.warning('仅支持 .csv / .xlsx 文件，已忽略该文件')
-    return
-  }
-  if (file.size > MAX_IMPORT_BYTES) {
-    ElMessage.warning(`${file.name} 超过 5MB，请拆分后重试`)
-    return
-  }
-  if (importFiles.value.some((f) => f.file.name === file.name && f.file.size === file.size)) {
-    ElMessage.warning(`${file.name} 已在列表中，已忽略重复选择`)
-    return
-  }
-  if (importFiles.value.length >= MAX_IMPORT_FILES) {
-    ElMessage.warning(`一次最多选择 ${MAX_IMPORT_FILES} 个文件`)
-    return
-  }
-
-  const item = reactive<ImportFileItem>({
-    uid: ++importSeq.value,
-    file,
-    check: null,
-    checking: true,
-    error: null,
-    result: null,
-  })
-  importFiles.value.push(item)
-  clearImportResults()
-  // 选文件即预检：让"这张表是不是传过"在提交之前就有答案
-  try {
-    item.check = await ticketApi.checkImport(file)
-    if (item.check.duplicates.length) {
-      ElMessage.warning(`${file.name} 检测到 ${item.check.duplicates.length} 条重复，导入时会自动跳过`)
-    }
-  } catch (e) {
-    item.error = `预检失败：${(e as { message?: string })?.message ?? '未知错误'}`
-  } finally {
-    item.checking = false
-  }
-}
-
-function removeImportFile(uid: number): void {
-  importFiles.value = importFiles.value.filter((f) => f.uid !== uid)
-  clearImportResults()
-}
-
-async function doImport(): Promise<void> {
-  if (!importFiles.value.length) {
-    ElMessage.warning('请先选择文件')
-    return
-  }
-  importing.value = true
-  clearImportResults()
-  let created = 0
-  let failed = 0
-  let skipped = 0
-  try {
-    for (const item of importFiles.value) {
-      try {
-        const result = await ticketApi.importTickets(item.file)
-        item.result = result
-        created += result.created
-        failed += result.failed
-        skipped += result.skipped_ticket_nos?.length ?? 0
-      } catch (e) {
-        item.error = `导入失败：${(e as { message?: string })?.message ?? '未知错误'}`
-        failed += item.check?.total ?? 0
-      }
-    }
-    const files = importFiles.value.length
-    if (failed === 0) ElMessage.success(`${files} 个文件共导入 ${created} 张工单`)
-    else if (skipped > 0) ElMessage.warning(`导入完成：成功 ${created}，跳过重复 ${skipped}，其他失败 ${failed - skipped}`)
-    else ElMessage.warning(`导入完成：成功 ${created}，失败 ${failed}`)
-    await Promise.all([load(), refreshAll()])
-  } finally {
-    importing.value = false
-  }
-}
-
-async function downloadTemplate(): Promise<void> {
-  const blob = await ticketApi.downloadTemplate()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = 'ticket-import-template.csv'
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
 // ---------------- 详情抽屉 ----------------
 const detailVisible = ref(false)
 const detail = ref<TicketDetail | null>(null)
@@ -340,40 +270,6 @@ async function openDetail(row: TicketItem): Promise<void> {
   detailVisible.value = true
   detail.value = null
   detail.value = await ticketApi.detail(row.id)
-}
-
-// ---------------- 新建工单 ----------------
-const createVisible = ref(false)
-const creating = ref(false)
-const createForm = reactive({
-  title: '',
-  description: '',
-  group_code: undefined as string | undefined,
-  reporter_campus: 'EAST',
-})
-
-async function submitCreate(): Promise<void> {
-  if (!createForm.title.trim()) {
-    ElMessage.warning('请填写工单标题')
-    return
-  }
-  creating.value = true
-  try {
-    const created = await ticketApi.create({
-      title: createForm.title,
-      description: createForm.description || undefined,
-      group_code: createForm.group_code,
-      reporter_campus: createForm.reporter_campus,
-    })
-    ElMessage.success(`已建单 ${created.ticket_no}`)
-    createVisible.value = false
-    createForm.title = ''
-    createForm.description = ''
-    createForm.group_code = undefined
-    await Promise.all([load(), refreshAll()])
-  } finally {
-    creating.value = false
-  }
 }
 
 // ---------------- 同源批次 ----------------
@@ -509,16 +405,25 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
           <el-option label="排除错分退回" :value="0" />
         </el-select>
         <el-input v-model="filters.keyword" placeholder="标题 / 工单号" clearable style="width: 200px" @keyup.enter="reset" />
+        <el-date-picker
+          v-model="filters.date_from"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="提单起日"
+          :disabled-date="disableStartAfterEnd"
+          style="width: 150px"
+        />
+        <span style="color: #909399">至</span>
+        <el-date-picker
+          v-model="filters.date_to"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="提单止日"
+          :disabled-date="disableEndBeforeStart"
+          style="width: 150px"
+        />
         <el-button type="primary" @click="reset">查询</el-button>
         <el-button @click="resetFilters">重置</el-button>
-        <div class="spacer" />
-        <el-button plain @click="downloadTemplate">下载模板</el-button>
-        <el-button plain @click="openImport">
-          <el-icon><Upload /></el-icon>批量导入
-        </el-button>
-        <el-button type="primary" plain @click="createVisible = true">
-          <el-icon><Plus /></el-icon>新建工单
-        </el-button>
       </div>
 
       <el-alert
@@ -534,15 +439,8 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
         <el-table-column prop="ticket_no" label="工单号" width="160" />
         <el-table-column prop="title" label="标题" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">
-            <el-tag
-              v-if="row.is_redirected === 1"
-              type="danger"
-              size="small"
-              effect="dark"
-              class="redirect-tag"
-            >
-              错分退回
-            </el-tag>
+            <TicketReworkTag kind="redirected" :flag="row.is_redirected" :status="row.status" />
+            <TicketReworkTag :flag="row.is_returned" :status="row.status" />
             <span>{{ row.title }}</span>
           </template>
         </el-table-column>
@@ -747,6 +645,8 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
               <span v-if="e.payload.from">状态：{{ STATUS_LABEL[String(e.payload.from)] }} → {{ STATUS_LABEL[String(e.payload.to)] }}</span>
               <span v-if="e.payload.effective !== undefined">有效性：{{ e.payload.effective ? '有效' : '无效' }}</span>
               <span v-if="e.payload.reason">原因：{{ e.payload.reason }}</span>
+              <span v-if="e.payload.suggest_group_name">建议组：{{ e.payload.suggest_group_name }}</span>
+              <span v-if="e.payload.suggest_assignee_name">建议人：{{ e.payload.suggest_assignee_name }}</span>
             </div>
             <div v-if="!e.payload && e.operator_name" class="event-payload">
               <span>操作人：{{ e.operator_name }}</span>
@@ -790,116 +690,6 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
       </template>
     </el-dialog>
 
-    <!-- 新建工单 -->
-    <el-dialog v-model="createVisible" title="新建工单（一线代录）" width="520px">
-      <el-form label-width="80px">
-        <el-form-item label="标题" required>
-          <el-input v-model="createForm.title" placeholder="员工原话即可，如「上不去」" maxlength="200" />
-        </el-form-item>
-        <el-form-item label="描述">
-          <el-input v-model="createForm.description" type="textarea" :rows="3" maxlength="2000" />
-        </el-form-item>
-        <el-form-item label="专业组">
-          <el-select v-model="createForm.group_code" placeholder="留空则按规则自动判定" clearable style="width: 100%">
-            <el-option v-for="g in groups" :key="g.dict_key" :label="g.dict_value" :value="g.dict_key" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="园区">
-          <el-select v-model="createForm.reporter_campus" style="width: 100%">
-            <el-option label="总部园区" value="HQ" />
-            <el-option label="东区园区" value="EAST" />
-            <el-option label="西区园区" value="WEST" />
-          </el-select>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creating" @click="submitCreate">提交</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- 批量导入 -->
-    <el-dialog v-model="importVisible" title="批量导入工单" width="620px" destroy-on-close>
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        title="支持 .csv / .xlsx；列：标题（必填）、描述、专业组、园区。标题以外的列可留空，专业组留空按规则自动判定。"
-        class="tip"
-      />
-      <div class="import-actions">
-        <el-upload
-          :auto-upload="false"
-          :show-file-list="false"
-          :on-change="onPickChange"
-          accept=".csv,.xlsx,.xlsm"
-          multiple
-        >
-          <el-button type="primary" plain>选择文件（可多选）</el-button>
-        </el-upload>
-        <el-button link type="primary" @click="downloadTemplate">下载模板</el-button>
-        <span class="muted">最多 {{ MAX_IMPORT_FILES }} 个文件，单个不超过 5MB</span>
-      </div>
-
-      <div v-if="importFiles.length" class="import-file-list">
-        <div v-for="item in importFiles" :key="item.uid" class="import-file-row">
-          <el-tag closable disable-transitions type="info" @close="removeImportFile(item.uid)">
-            {{ item.file.name }}
-          </el-tag>
-          <span v-if="item.checking" class="muted">正在检查是否已上传…</span>
-          <span v-else-if="item.error" class="danger">{{ item.error }}</span>
-          <template v-else-if="item.check">
-            <span :class="item.check.duplicates.length ? 'warn-text' : 'ok'">
-              预检 {{ item.check.total }} 条，重复 {{ item.check.duplicates.length }} 条
-            </span>
-            <span v-if="item.result" class="muted">
-              成功 {{ item.result.created }} / 失败 {{ item.result.failed }}
-            </span>
-          </template>
-        </div>
-      </div>
-      <div v-else class="muted import-file-empty">未选择文件</div>
-
-      <template v-for="item in importFiles" :key="`detail-${item.uid}`">
-        <div v-if="item.check?.duplicates.length" class="import-file-detail">
-          <div class="import-file-detail-title">{{ item.file.name }} · 已上传的行</div>
-          <div class="import-errors">
-            <div v-for="d in item.check.duplicates" :key="d.row" class="import-error">
-              第 {{ d.row }} 行「{{ d.title }}」→ 已存在 {{ d.ticket_no }}
-            </div>
-          </div>
-        </div>
-      </template>
-
-      <template v-if="importAggregate.total">
-        <el-divider content-position="left">导入结果（{{ importFiles.length }} 个文件）</el-divider>
-        <el-descriptions :column="3" border size="small" class="import-summary">
-          <el-descriptions-item label="数据行">{{ importAggregate.total }}</el-descriptions-item>
-          <el-descriptions-item label="成功">
-            <span class="ok">{{ importAggregate.created }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="失败">
-            <span :class="{ danger: importAggregate.failed > 0 }">{{ importAggregate.failed }}</span>
-          </el-descriptions-item>
-        </el-descriptions>
-        <div v-if="importAggregate.errors.length" class="import-errors">
-          <div v-for="(e, i) in importAggregate.errors" :key="i" class="import-error">{{ e.reason }}</div>
-        </div>
-      </template>
-
-      <template #footer>
-        <el-button @click="importVisible = false">关闭</el-button>
-        <el-button
-          type="primary"
-          :loading="importing"
-          :disabled="!importFiles.length || checkingCount > 0"
-          @click="doImport"
-        >
-          开始导入
-        </el-button>
-      </template>
-    </el-dialog>
-
     <!-- 处理回复 -->
     <el-dialog v-model="handleVisible" title="填写处理 / 回复方案" width="560px" destroy-on-close>
       <div v-if="handleRow" class="handle-head">
@@ -913,6 +703,61 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
         title="写明实际处理方案或按历史方案回复。提交后工单进入「待报单人确认」，由报单人验收。"
         class="tip"
       />
+      <div class="ai-suggest-bar">
+        <el-button type="primary" plain :loading="suggestLoading" @click="generateSuggestion">
+          AI 生成建议回复
+        </el-button>
+        <span class="muted">基于知识库 + FAQ 检索生成草稿，需人工核对后提交</span>
+      </div>
+      <div v-if="suggestion" class="ai-suggest-result">
+        <el-alert
+          v-if="suggestion.insufficient"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="suggestion.note || '现有资料未覆盖该问题，建议手写回复'"
+          class="tip"
+        />
+        <el-alert
+          v-else-if="suggestion.note"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="suggestion.note"
+          class="tip"
+        />
+        <div v-if="suggestion.citations.length" class="block-title">引用来源</div>
+        <div v-for="c in suggestion.citations" :key="c.no" class="history-item">
+          <div class="history-head">
+            <span class="history-no">[{{ c.no }}]</span>
+            <span class="history-title">{{ c.doc_name }}</span>
+            <span class="muted">相似度 {{ c.score }}</span>
+          </div>
+          <div class="history-reply">{{ c.excerpt }}</div>
+        </div>
+        <div v-if="suggestion.trace_url" class="muted trace-link">
+          <a :href="suggestion.trace_url" target="_blank" rel="noopener">查看 LangSmith trace</a>
+        </div>
+      </div>
+      <div class="block-title">同类历史回复参考（点「采用」填入，可再修改）</div>
+      <div v-if="historyLoading" class="muted">加载中…</div>
+      <div v-else-if="historyReplies.length === 0" class="muted">暂无同类已闭环工单的回复参考</div>
+      <div v-for="h in historyReplies" :key="h.id" class="history-item">
+        <div class="history-head">
+          <span class="history-no">{{ h.ticket_no }}</span>
+          <span class="history-title">{{ h.title }}</span>
+          <el-button
+            link
+            type="primary"
+            style="margin-left: auto"
+            :disabled="!h.reply_excerpt"
+            @click="adoptHistoryReply(h)"
+          >
+            采用
+          </el-button>
+        </div>
+        <div class="history-reply">{{ h.reply_excerpt || '（无回复摘要）' }}</div>
+      </div>
       <el-input
         v-model="replyContent"
         type="textarea"
@@ -1003,16 +848,8 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
   gap: 8px;
 }
 
-.spacer {
-  flex: 1;
-}
-
 .tip {
   margin-bottom: 12px;
-}
-
-.redirect-tag {
-  margin-right: 6px;
 }
 
 .muted {
@@ -1085,6 +922,28 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
   background-color: var(--sd-bg);
 }
 
+.ai-suggest-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ai-suggest-result {
+  border: 1px dashed var(--sd-primary);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+
+.trace-link {
+  margin-top: 8px;
+}
+
+.trace-link a {
+  color: var(--sd-primary);
+}
+
 .history-item {
   border-left: 3px solid var(--sd-primary-weak);
   padding: 6px 10px;
@@ -1145,73 +1004,6 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
   color: var(--sd-text-sub);
   line-height: 1.6;
   margin-top: 2px;
-}
-
-.import-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 4px 0;
-}
-
-.import-file-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 8px 0;
-}
-
-.import-file-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-size: 12px;
-}
-
-.import-file-empty {
-  margin: 8px 0;
-  font-size: 13px;
-}
-
-.import-file-detail {
-  margin: 8px 0;
-}
-
-.import-file-detail-title {
-  font-size: 12px;
-  color: var(--sd-text-sub);
-  margin-bottom: 4px;
-}
-
-.warn-text {
-  color: var(--sd-warning, #e6a23c);
-}
-
-.import-summary {
-  margin-bottom: 10px;
-}
-
-.import-errors {
-  max-height: 200px;
-  overflow: auto;
-  border: 1px solid var(--sd-border);
-  border-radius: var(--sd-radius);
-  padding: 6px 10px;
-}
-
-.import-error {
-  font-size: 12px;
-  color: var(--sd-danger);
-  line-height: 1.8;
-}
-
-.ok {
-  color: var(--sd-success, #529b2e);
-}
-
-.danger {
-  color: var(--sd-danger);
 }
 
 .handle-head {

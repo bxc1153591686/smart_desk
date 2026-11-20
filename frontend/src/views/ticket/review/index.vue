@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { ticketApi, type TicketDetail, type TicketItem } from '@/api/ticket'
+import { ticketApi, type HistoryItem, type ReplySuggestion, type TicketDetail, type TicketItem } from '@/api/ticket'
+import TicketReworkTag from '@/components/TicketReworkTag.vue'
 import { usePagination } from '@/composables/usePagination'
 import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
@@ -38,7 +39,29 @@ const isSecondLine = computed(() => userStore.profile?.role_code === 'secondline
 const ownGroup = computed(() => userStore.profile?.expert_group ?? undefined)
 
 // 默认看「待二线处理」：分派后立刻有数据。
-const filters = reactive({ status: 'assigned' as string, keyword: '' })
+// 但 F5 / 重进页面要停在上次看的队列，不能悄悄跳回默认——按账号存，避免串味。
+const TAB_KEY = 'smartdesk:review-tab'
+const tabStorageKey = () => `${TAB_KEY}:${userStore.profile?.id ?? 'anon'}`
+const VALID_TABS = ['assigned', 'pending_confirm', 'closed', '']
+function restoreTab(): string {
+  if (typeof window === 'undefined') return 'assigned'
+  const saved = window.localStorage.getItem(tabStorageKey())
+  return saved !== null && VALID_TABS.includes(saved) ? saved : 'assigned'
+}
+
+const filters = reactive({
+  status: restoreTab(),
+  keyword: '',
+  date_from: '' as string,
+  date_to: '' as string,
+})
+
+// 两个独立日期框：按 YYYY-MM-DD 字符串比较，禁止选出「起晚于止」的反向区间
+function fmtDay(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const disableStartAfterEnd = (d: Date) => !!filters.date_to && fmtDay(d) > filters.date_to
+const disableEndBeforeStart = (d: Date) => !!filters.date_from && fmtDay(d) < filters.date_from
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<TicketItem>((p, size) =>
   ticketApi.list({
@@ -49,21 +72,78 @@ const { page, pageSize, total, rows, loading, load, reset } = usePagination<Tick
     // 二线只看自己负责类别的单（服务端强制锁组）；待处理队列再叠加归属人过滤。
     group_code: isSecondLine.value ? ownGroup.value : undefined,
     assignee_id: isSecondLine.value && filters.status === 'assigned' ? userStore.profile?.id : undefined,
+    date_from: filters.date_from || undefined,
+    date_to: filters.date_to || undefined,
   }),
 )
 
 onMounted(load)
+
+// 队列一切换就重新取数（不依赖 radio 的 change 回调），这样回复后切到
+// 切到「待报单人确认」能看到刚回复的单；同时记住当前标签，刷新不再跳回默认。
+// 注意：这里只刷新数据，不自动跳队列——用户想看哪个队列就停在哪个队列。
+watch(
+  () => filters.status,
+  (status) => {
+    if (typeof window !== 'undefined') window.localStorage.setItem(tabStorageKey(), status)
+    void reset()
+  },
+)
 
 // ---------------- 待二线处理：回复 / 提交复核 ----------------
 const handleVisible = ref(false)
 const handleSubmitting = ref(false)
 const handleRow = ref<TicketItem | null>(null)
 const replyContent = ref('')
+const historyReplies = ref<HistoryItem[]>([])
+const historyLoading = ref(false)
+const suggestLoading = ref(false)
+const suggestion = ref<ReplySuggestion | null>(null)
 
 function openHandle(row: TicketItem): void {
   handleRow.value = row
   replyContent.value = ''
+  historyReplies.value = []
+  suggestion.value = null
+  historyLoading.value = true
   handleVisible.value = true
+  // 同类已闭环工单的历史回复，只读参考：失败就空着，不阻断手写回复。
+  void ticketApi
+    .historyReplies(row.id)
+    .then((list) => {
+      historyReplies.value = list
+    })
+    .catch(() => {
+      historyReplies.value = []
+    })
+    .finally(() => {
+      historyLoading.value = false
+    })
+}
+
+function adoptHistoryReply(item: HistoryItem): void {
+  if (item.reply_excerpt) replyContent.value = item.reply_excerpt
+}
+
+async function generateSuggestion(): Promise<void> {
+  if (!handleRow.value || suggestLoading.value) return
+  suggestLoading.value = true
+  suggestion.value = null
+  try {
+    const result = await ticketApi.suggestReply(handleRow.value.id)
+    suggestion.value = result
+    // 资料不足时 draft 是固定提示话术，不往回复框里塞；只提示人工手写/参考历史。
+    if (result.draft && !result.insufficient) {
+      replyContent.value = result.draft
+      ElMessage.success('已生成建议草稿，请核对后再提交')
+    } else {
+      ElMessage.warning('资料不足，未生成草稿，请手写或参考下方历史回复')
+    }
+  } catch {
+    ElMessage.warning('AI 生成失败，请手写回复或参考历史方案')
+  } finally {
+    suggestLoading.value = false
+  }
 }
 
 async function doReply(): Promise<void> {
@@ -77,7 +157,7 @@ async function doReply(): Promise<void> {
     await ticketApi.reply(handleRow.value.id, replyContent.value.trim())
     ElMessage.success('已回复，工单进入待报单人确认')
     handleVisible.value = false
-    await load()
+    await reset()
   } finally {
     handleSubmitting.value = false
   }
@@ -138,7 +218,7 @@ async function doRedirect(): Promise<void> {
     })
     ElMessage.success('已退回待分派池，一线会在队列看到红标并重新处理')
     redirectVisible.value = false
-    await load()
+    await reset()
   } finally {
     redirectSubmitting.value = false
   }
@@ -178,6 +258,23 @@ async function openDetail(row: TicketItem): Promise<void> {
           style="width: 200px"
           @keyup.enter="reset"
         />
+        <el-date-picker
+          v-model="filters.date_from"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="提单起日"
+          :disabled-date="disableStartAfterEnd"
+          style="width: 150px"
+        />
+        <span style="color: #909399">至</span>
+        <el-date-picker
+          v-model="filters.date_to"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="提单止日"
+          :disabled-date="disableEndBeforeStart"
+          style="width: 150px"
+        />
         <el-button type="primary" @click="reset">查询</el-button>
       </div>
 
@@ -185,7 +282,7 @@ async function openDetail(row: TicketItem): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="流程：分派后进入「待二线处理」→ 处理人填写回复 → 自动进入「待报单人确认」→ 由报单人验收：有效则关单，无效则带反馈退回本人重做。判定权在报单人，二线不自判。"
+        title="流程：分派后进入「待二线处理」→ 处理人填写回复 → 自动进入「待报单人确认」→ 由报单人验收：有效则关单，无效则带反馈退回本人重做。判定权在报单人，二线不自判。列表「提单时间」是员工报修时间，各节点时间请点「详情」看事件流。"
         class="tip"
       />
       <el-alert
@@ -199,7 +296,12 @@ async function openDetail(row: TicketItem): Promise<void> {
 
       <el-table v-loading="loading" :data="rows" border stripe>
         <el-table-column prop="ticket_no" label="工单号" width="160" />
-        <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="title" label="标题" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">
+            <TicketReworkTag :flag="row.is_returned" :status="row.status" />
+            <span>{{ row.title }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="group_name" label="专业组" width="110" />
         <el-table-column label="类型" width="90">
           <template #default="{ row }">
@@ -278,9 +380,61 @@ async function openDetail(row: TicketItem): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="写明实际处理方案或按历史方案回复。提交后工单直接进入「待报单人确认」，由报单人验收。"
+        title="写明实际处理方案或按历史方案回复。提交后工单直接进入「待报单人确认」，由报单人验收，无需再点提交复核。"
         class="tip"
       />
+      <div class="ai-suggest-bar">
+        <el-button type="primary" plain :loading="suggestLoading" @click="generateSuggestion">
+          AI 生成建议回复
+        </el-button>
+        <span class="muted">基于知识库 + FAQ 检索生成草稿，需人工核对后提交</span>
+      </div>
+      <div v-if="suggestion" class="ai-suggest-result">
+        <el-alert
+          v-if="suggestion.insufficient"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="suggestion.note || '现有资料未覆盖该问题，建议手写回复'"
+          class="tip"
+        />
+        <el-alert
+          v-else-if="suggestion.note"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="suggestion.note"
+          class="tip"
+        />
+        <div v-if="suggestion.citations.length" class="block-title">引用来源</div>
+        <div v-for="c in suggestion.citations" :key="c.no" class="history-item">
+          <div class="history-head">
+            <span class="history-no">[{{ c.no }}]</span>
+            <span class="history-title">{{ c.doc_name }}</span>
+            <span class="muted">相似度 {{ c.score }}</span>
+          </div>
+          <div class="history-reply">{{ c.excerpt }}</div>
+        </div>
+        <div v-if="suggestion.trace_url" class="muted trace-link">
+          <a :href="suggestion.trace_url" target="_blank" rel="noopener">查看 LangSmith trace</a>
+        </div>
+      </div>
+      <div class="history-ref">
+        <div class="block-title">
+          同类历史回复参考 <span class="muted">（点「采用」填入，可再修改）</span>
+        </div>
+        <div v-if="historyLoading" class="muted">加载中…</div>
+        <div v-else-if="historyReplies.length === 0" class="muted">暂无同类已闭环工单的回复参考</div>
+        <div v-for="h in historyReplies" :key="h.id" class="history-item">
+          <div class="history-item-head">
+            <span>{{ h.ticket_no }} · {{ h.title }}</span>
+            <el-button link type="primary" :disabled="!h.reply_excerpt" @click="adoptHistoryReply(h)">
+              采用
+            </el-button>
+          </div>
+          <div class="history-item-body">{{ h.reply_excerpt || '（无回复摘要）' }}</div>
+        </div>
+      </div>
       <el-input
         v-model="replyContent"
         type="textarea"
@@ -367,7 +521,17 @@ async function openDetail(row: TicketItem): Promise<void> {
             placement="top"
           >
             <b>{{ ACTION_LABEL[e.action] ?? e.action }}</b>
-            <div v-if="e.payload?.operator_name || e.payload?.assignee_name" class="event-payload-row">
+            <div v-if="e.action === 'confirm' && e.payload?.reporter_name" class="event-payload-row">
+              <span>报单人：{{ e.payload.reporter_name }}</span>
+              <span>验收人：{{ e.payload.verifier_name ?? e.operator_name }}</span>
+              <span v-if="e.payload.verified_by_admin" class="admin-tag">管理员代验</span>
+            </div>
+            <div v-else-if="e.action === 'redirect' && e.payload?.reason" class="event-payload-row">
+              <span>错分原因：{{ e.payload.reason }}</span>
+              <span v-if="e.payload.suggest_group_name">建议组：{{ e.payload.suggest_group_name }}</span>
+              <span v-if="e.payload.suggest_assignee_name">建议人：{{ e.payload.suggest_assignee_name }}</span>
+            </div>
+            <div v-else-if="e.payload?.operator_name || e.payload?.assignee_name" class="event-payload-row">
               <span v-if="e.payload.operator_name">操作人：{{ e.payload.operator_name }}</span>
               <span v-if="e.payload.assignee_name">处理人：{{ e.payload.assignee_name }}</span>
             </div>
@@ -412,6 +576,10 @@ async function openDetail(row: TicketItem): Promise<void> {
   margin-bottom: 4px;
 }
 
+.reply-by {
+  color: var(--sd-primary);
+}
+
 .reply-body {
   font-size: 13px;
   line-height: 1.7;
@@ -432,6 +600,57 @@ async function openDetail(row: TicketItem): Promise<void> {
   margin: 16px 0 8px;
 }
 
+.history-ref {
+  margin-bottom: 12px;
+}
+
+.ai-suggest-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ai-suggest-result {
+  border: 1px dashed var(--sd-primary);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+}
+
+.trace-link {
+  margin-top: 8px;
+}
+
+.trace-link a {
+  color: var(--sd-primary);
+}
+
+.history-item {
+  border: 1px solid var(--sd-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  background: var(--sd-bg);
+}
+
+.history-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.history-item-body {
+  font-size: 12px;
+  color: var(--sd-text-sub);
+  line-height: 1.6;
+  margin-top: 4px;
+  white-space: pre-wrap;
+}
+
 .event-summary {
   font-size: 12px;
   color: var(--sd-text-sub);
@@ -446,5 +665,13 @@ async function openDetail(row: TicketItem): Promise<void> {
   font-size: 12px;
   color: var(--sd-text-sub);
   margin-top: 2px;
+}
+
+.admin-tag {
+  color: #b8860b;
+  border: 1px solid #e6c27a;
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11px;
 }
 </style>

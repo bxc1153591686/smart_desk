@@ -2,6 +2,8 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+import { restoreValue, restoreView, watchPersisted } from '@/composables/usePersistedView'
+
 import {
   faqApi,
   type FaqCandidate,
@@ -27,10 +29,16 @@ const STATUS_TAG: Record<string, 'warning' | 'success' | 'info'> = {
   rejected: 'info',
 }
 
-const tab = ref<'entries' | 'candidates' | 'versions'>('entries')
+const VALID_FAQ_TABS = ['entries', 'candidates', 'versions'] as const
+type FaqTab = (typeof VALID_FAQ_TABS)[number]
+// 切走再回来 / F5 停在上次看的标签（按账号隔离），避免复核到一半跳回常见问题库
+const savedTab = restoreValue<FaqTab>('faq-tab', 'entries')
+const tab = ref<FaqTab>(VALID_FAQ_TABS.includes(savedTab as FaqTab) ? savedTab : 'entries')
+watchPersisted('faq-tab', tab)
 
 // ---------------- 候选列表 ----------------
-const filters = reactive({ status: 'pending' as string | undefined, keyword: '' })
+const filters = reactive(restoreView('faq-filters', { status: 'pending' as string | undefined, keyword: '' }))
+watchPersisted('faq-filters', filters)
 
 const {
   page,
@@ -101,7 +109,13 @@ async function doConfirm(): Promise<void> {
     })
     ElMessage.success(`已生效：${version.doc_key} v${version.version_no}`)
     confirmVisible.value = false
-    await Promise.all([load(), refreshPending()])
+    // 复核生效会新生成一条 FAQ 条目：候选列表、角标、常见问题库三处都要刷新。
+    // 此前漏了 entries，切到「常见问题库」看到的是挂载时的旧数据，必须 F5。
+    // 条目按生效时间倒序，新条目在第一页最前；清空选中让 loadEntries 自动选中它，
+    // 右侧详情也随之显示刚生效的条目。
+    entryPage.value = 1
+    selected.value = null
+    await Promise.all([load(), refreshPending(), loadEntries()])
   } finally {
     submitting.value = false
   }

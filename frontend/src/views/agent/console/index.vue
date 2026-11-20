@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+
+import { restoreView, watchPersisted } from '@/composables/usePersistedView'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -11,6 +13,7 @@ import {
   type RunStats,
   type SpanItem,
 } from '@/api/agent'
+import { chatApi, type ChatModel } from '@/api/chat'
 import { usePagination } from '@/composables/usePagination'
 import { formatTime } from '@/utils/format'
 
@@ -32,7 +35,14 @@ function openTrace(url: string): void {
 
 const agents = ref<AgentItem[]>([])
 const stats = ref<RunStats | null>(null)
-const filters = reactive({ agent_id: undefined as string | undefined, result_status: undefined as string | undefined })
+const filters = reactive(
+  restoreView('console-filters', {
+    agent_id: undefined as string | undefined,
+    result_status: undefined as string | undefined,
+  }),
+)
+// 筛选/试跑输入按账号记住：切走再回来 / F5 停在上次的状态
+watchPersisted('console-filters', filters)
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<ExecRecord>((p, size) =>
   agentApi.execRecords({
@@ -51,13 +61,26 @@ async function refreshMeta(): Promise<void> {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), refreshMeta()])
+  await Promise.all([load(), refreshMeta(), loadModels()])
 })
 
 // ---------------- 试跑 ----------------
-const form = reactive({ agent_id: '', question: '', model: '' })
+const form = reactive(restoreView('console-form', { agent_id: '', question: '', model: '' }))
+watchPersisted('console-form', form)
 const running = ref(false)
 const result = ref<AgentRunResult | null>(null)
+
+// 可选模型来自模型服务配置（默认项置顶），与问答页同源。
+// 试跑页只让选、不让填：填错模型名会直接导致本次运行失败，还要看报错才知道原因。
+// 清单加载失败时降级为空，仍可用"默认"跑，不阻断试跑。
+const modelOptions = ref<ChatModel[]>([])
+async function loadModels(): Promise<void> {
+  try {
+    modelOptions.value = await chatApi.models()
+  } catch {
+    modelOptions.value = []
+  }
+}
 
 const runnable = computed(() => agents.value.filter((a) => a.enabled === 1))
 
@@ -196,7 +219,15 @@ const detailTotal = computed(() => {
           class="q-input"
           @keydown.enter.exact.prevent="run"
         />
-        <el-input v-model="form.model" placeholder="模型（可空）" style="width: 130px" />
+        <el-select v-model="form.model" placeholder="默认模型" style="width: 150px" clearable>
+          <el-option label="默认（跟随智能体配置）" value="" />
+          <el-option
+            v-for="m in modelOptions"
+            :key="m.model_name"
+            :label="`${m.display_name}（${m.provider}）`"
+            :value="m.model_name"
+          />
+        </el-select>
         <el-button @click="pickExample">示例</el-button>
         <el-button type="primary" :loading="running" @click="run">
           {{ running ? '运行中…' : '运行' }}

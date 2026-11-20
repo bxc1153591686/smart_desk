@@ -4,6 +4,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { systemApi } from '@/api/system'
 import type { OpLogItem, OpLogModule } from '@/api/types'
 import { usePagination } from '@/composables/usePagination'
+import { restoreView, watchPersisted } from '@/composables/usePersistedView'
 import { formatTime } from '@/utils/format'
 
 /**
@@ -26,7 +27,8 @@ const MODULE_LABELS: Record<string, string> = {
   'system:dict': '数据字典',
 }
 
-const filters = reactive({ module: '' as string, username: '' })
+const filters = reactive(restoreView('log-filters', { module: '' as string, username: '' }))
+watchPersisted('log-filters', filters)
 const moduleOptions = ref<OpLogModule[]>([])
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<OpLogItem>((p, size) =>

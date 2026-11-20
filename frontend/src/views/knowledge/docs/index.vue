@@ -2,6 +2,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+import { restoreView, watchPersisted } from '@/composables/usePersistedView'
+
 import {
   kbApi,
   type KbChunk,
@@ -22,7 +24,8 @@ const STATUS: Record<string, { label: string; type: 'success' | 'warning' | 'dan
 }
 
 const stats = ref<KbStats | null>(null)
-const filters = reactive({ status: undefined as string | undefined, keyword: '' })
+const filters = reactive(restoreView('docs-filters', { status: undefined as string | undefined, keyword: '' }))
+watchPersisted('docs-filters', filters)
 
 const { page, pageSize, total, rows, loading, load, reset } = usePagination<KbDocument>(
   (p, size) =>
