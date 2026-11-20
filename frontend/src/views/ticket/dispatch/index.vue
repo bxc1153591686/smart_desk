@@ -144,6 +144,12 @@ function selectGroup(code: string | undefined): void {
   }
 }
 
+// 权限类单的分组锁在「账号权限」组：红线要求账号问题必须二线处理，放它改到桌面/网络
+// 组会得到一张二线退不回、又必须由二线处理的死单。后端 adopt 同样校验。
+const permissionLocked = computed(
+  () => current.value?.is_permission === 1 || recommendation.value?.is_permission === true
+)
+
 async function openRecommend(row: TicketItem): Promise<void> {
   current.value = row
   recommendation.value = null
@@ -156,7 +162,13 @@ async function openRecommend(row: TicketItem): Promise<void> {
   try {
     const result = await ticketApi.recommend(row.id)
     recommendation.value = result
-    if (result.group_code) selectedGroup.value = result.group_code
+    // 权限类单锁定账号权限组：放它改到别的组会造出"二线不能退回一线、又不该处理
+    // 账号问题"的死单，所以这里连同下拉一起锁住（后端 adopt 也校验）
+    if (result.is_permission) {
+      selectedGroup.value = 'account'
+    } else if (result.group_code) {
+      selectedGroup.value = result.group_code
+    }
     // 权限类单预选本组二线：一线点不下去，主管也要少点一次
     const groupSecondLine = availableAssignees.value.filter((a) => a.role_code === 'secondline')
     if (result.is_permission && groupSecondLine.length === 1) {
@@ -537,14 +549,17 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
           />
 
           <div class="block-title">候选分组（点击选用）</div>
+          <div v-if="permissionLocked" class="form-tip">
+            权限类工单固定走「账号权限」组，候选分组仅供查看，不可改选
+          </div>
           <div class="cand-list">
             <el-tag
               v-for="c in recommendation.candidates"
               :key="c.group_code"
               :type="c.group_code === selectedGroup ? 'primary' : 'info'"
               effect="plain"
-              class="cand-clickable"
-              @click="selectGroup(c.group_code)"
+              :class="['cand-clickable', permissionLocked ? 'cand-locked' : '']"
+              @click="permissionLocked ? undefined : selectGroup(c.group_code)"
             >
               {{ c.group_name }} · {{ c.score }} 分
             </el-tag>
@@ -571,13 +586,20 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
             <el-form-item label="专业组">
               <el-select
                 :model-value="selectedGroup"
+                :disabled="permissionLocked"
                 placeholder="选择专业组"
                 style="width: 100%"
                 @update:model-value="selectGroup"
               >
                 <el-option v-for="g in groups" :key="g.dict_key" :label="g.dict_value" :value="g.dict_key" />
               </el-select>
-              <div class="form-hint">默认取 AI 建议组；一线判断不准可自行改选，处理人列表随之更新</div>
+              <div class="form-hint">
+                {{
+                  permissionLocked
+                    ? '权限类工单固定由「账号权限」组处理，不能改派到其他组'
+                    : '默认取 AI 建议组；一线判断不准可自行改选，处理人列表随之更新'
+                }}
+              </div>
             </el-form-item>
             <el-form-item label="处理人">
               <el-select v-model="targetAssignee" placeholder="选择处理人" style="width: 100%">
@@ -916,6 +938,11 @@ async function dismissBatch(batch: BatchItem): Promise<void> {
 
 .cand-clickable {
   cursor: pointer;
+}
+
+.cand-clickable.cand-locked {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .operator-input :deep(.el-input__wrapper) {

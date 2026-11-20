@@ -147,6 +147,8 @@ export interface RedirectParams {
   reason: string
   suggest_group_code?: string
   suggest_assignee_id?: number
+  /** 权限类转派：必须是账号权限组二线。普通单走退回，不用该字段。 */
+  transferee_id?: number
 }
 
 export const ticketApi = {

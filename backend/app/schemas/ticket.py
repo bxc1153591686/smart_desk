@@ -96,11 +96,18 @@ class AdoptIn(BaseModel):
 
 
 class RedirectIn(BaseModel):
-    """二线错分回退：把误派给自己的普通单退回待分派池，一线重新处理。"""
+    """二线错分处理：普通单退回待分派池；权限类单转派给账号权限组二线。
+
+    权限类不能退回一线（红线：账号问题必须二线处理），但"派错了组"仍要能纠正，
+    所以这类单走 transferee_id 直接换成账号权限组的二线，状态不回到 pending。
+    """
 
     reason: str = Field(min_length=1, max_length=500, description="错分原因（必填，badcase 分类）")
     suggest_group_code: str | None = Field(default=None, max_length=32, description="建议专业组")
     suggest_assignee_id: int | None = Field(default=None, gt=0, description="建议处理人 id")
+    transferee_id: int | None = Field(
+        default=None, gt=0, description="权限类转派的接收人 id（须为账号权限组二线）"
+    )
 
 
 class ReplyIn(BaseModel):

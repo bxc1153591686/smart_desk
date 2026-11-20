@@ -196,7 +196,9 @@ class TicketService:
             group_code=group_code,
             status="pending",
             # 权限类由规则判定，不由提单人自己勾：漏判权限类是本项目最不可接受的错
-            is_permission=1 if (rec.is_permission or group_code == "account") else 0,
+            is_permission=ticket_rules.resolve_permission(
+                group_code, data.title, data.description
+            ),
         )
         for attempt in range(2):
             self.repo.add(ticket)
@@ -218,7 +220,9 @@ class TicketService:
                     reporter_campus=data.reporter_campus,
                     group_code=group_code,
                     status="pending",
-                    is_permission=1 if (rec.is_permission or group_code == "account") else 0,
+                    is_permission=ticket_rules.resolve_permission(
+                        group_code, data.title, data.description
+                    ),
                 )
 
         self.repo.add_event(
@@ -358,14 +362,28 @@ class TicketService:
             changed["campus"] = data.reporter_campus
         if data.group_code is not None and data.group_code != ticket.group_code:
             await self._ensure_group(data.group_code)
-            # 人工改组后要重算 is_permission：改成账号组就必须按权限类走
             ticket.group_code = data.group_code
-            if data.group_code == "account":
-                ticket.is_permission = 1
+            changed["group"] = data.group_code
+
+        # 权限类口径随标题/描述/分组一起重算：三者任一变化都可能改变判定。
+        # 只单向"改成账号组就置 1"会留下脏标记——建单时误选过账号组，之后改派到
+        # 桌面组仍然带着 1，二线连错分退回都点不了（看着是设备故障，却被当权限类）。
+        if data.title is not None or data.description is not None or data.group_code is not None:
+            new_flag = ticket_rules.resolve_permission(
+                ticket.group_code, ticket.title, ticket.description
+            )
+            if new_flag == 1 and ticket.group_code != "account":
+                raise BizException(
+                    ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                    "该工单涉及账号/权限，请把专业组一并改为「账号权限」后再保存",
+                )
+            if new_flag != ticket.is_permission:
+                ticket.is_permission = new_flag
+                changed["permission"] = new_flag
+            if new_flag == 1:
                 # 权限类工单不能留在候选批次里走批量确认：那条路径此前没有
                 # "必须二线"校验，改组后会被一线批量派走（红线绕过）。
                 ticket.batch_id = None
-            changed["group"] = data.group_code
 
         await op_log_service.record(
             self.db,
@@ -509,8 +527,22 @@ class TicketService:
             raise BizException(ErrorCode.PARAM_INVALID, "处理人不存在或已停用")
         assignee_role = await self.roles.get_by_id(assignee.role_id)
 
-        # 红线：权限类单必须二线人工处理，一线不可采纳自动结果
-        if ticket.is_permission == 1:
+        # 权限类红线：必须二线处理，且只能待在「账号权限」组。
+        # 分组先定再判定——否则把权限单改派到桌面组、派给桌面二线也能过；落地后
+        # 二线既不能退回一线（红线）、又不该处理账号问题，这张单就彻底卡死了。
+        # 反过来，普通单改到账号组也要按权限类走：原来只看历史标记，漏了这一侧。
+        target_group = data.group_code or ticket.group_code
+        effective_permission = (
+            1
+            if ticket.is_permission == 1
+            else ticket_rules.resolve_permission(target_group, ticket.title, ticket.description)
+        )
+        if effective_permission == 1:
+            if target_group != "account":
+                raise BizException(
+                    ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                    "权限类工单只能分派给「账号权限」组，不能改派到其他专业组",
+                )
             if assignee_role is None or assignee_role.code != SECOND_LINE_ROLE:
                 raise BizException(
                     ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
@@ -525,6 +557,8 @@ class TicketService:
         if data.group_code and data.group_code != ticket.group_code:
             await self._ensure_group(data.group_code)
             ticket.group_code = data.group_code
+            # 改派同时重算权限类标记：账号组直接为权限类，其余组按标题/描述判
+            ticket.is_permission = effective_permission
 
         # 二线各管一类：指派给二线时，其负责类别必须匹配工单最终专业组。
         # 前端下拉已按组过滤，这里再兜底一次接口直调（否则能把桌面单派给网络专家）。
@@ -585,14 +619,15 @@ class TicketService:
     async def redirect(
         self, ticket_id: int, data: RedirectIn, user: CurrentUser, ip: str | None
     ) -> TicketOut:
-        """二线错分回退：把误派给自己的普通单退回待分派池。
+        """二线错分处理：普通单退回待分派池，权限类单转派给账号权限组二线。
 
         约束（红线与进度保护）：
         - 只允许 assigned 状态：已开始处理的单不退回，避免丢失进度与回复；
-        - 权限类单禁止退回：权限类必须二线处理，不能退回一线；
+        - 权限类不能退回一线（账号问题必须二线处理），改为按 transferee_id 直接转派
+          给账号权限组二线，状态保持 assigned、不打 is_redirected 红标；
         - 只能退指派给自己的单（_guard_assignee），主管/管理员全局放行。
 
-        退回后状态回到 pending、清空处理人、打 is_redirected=1：
+        普通单退回后状态回到 pending、清空处理人、打 is_redirected=1：
         一线在待分派队列能看到红标并重新分派，实现红线"一键改回"。
         """
         ticket = await self._require(ticket_id)
@@ -600,10 +635,7 @@ class TicketService:
         self._guard_assignee(ticket, user, "错分退回")
         self._guard_expert_group(ticket, user, "错分退回")
         if ticket.is_permission == 1:
-            raise BizException(
-                ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
-                "权限类工单必须二线处理，不能退回一线",
-            )
+            return await self._transfer_permission(ticket, data, user, ip)
 
         if data.suggest_group_code:
             await self._ensure_group(data.suggest_group_code)
@@ -653,6 +685,78 @@ class TicketService:
             action="redirect",
             target=f"ticket:{ticket.ticket_no}",
             detail={"reason": data.reason, "group": data.suggest_group_code},
+            ip=ip,
+        )
+        await self.db.commit()
+        groups = await self._group_map()
+        names = await self._names([ticket])
+        return self._to_out(ticket, groups, names)
+
+    async def _transfer_permission(
+        self, ticket: BizTicket, data: RedirectIn, user: CurrentUser, ip: str | None
+    ) -> TicketOut:
+        """权限类单的"错分处理"：不退回一线，直接换成账号权限组二线。
+
+        红线要防的是"账号问题被一线处理"，不是"这张单不许改派"。所以这里保持
+        assigned、把处理人换正确，一线队列里不出现红标——它压根没回到一线。
+        """
+        if not data.transferee_id:
+            raise BizException(
+                ErrorCode.PARAM_INVALID,
+                "权限类工单不能退回一线，请选择「账号权限」组的接收人转派",
+            )
+        target = await self.users.get_by_id(data.transferee_id)
+        if target is None or target.status != 1:
+            raise BizException(ErrorCode.PARAM_INVALID, "接收人不存在或已停用")
+        if target.id == user.id:
+            raise BizException(ErrorCode.PARAM_INVALID, "接收人不能是自己")
+        target_role = await self.roles.get_by_id(target.role_id)
+        if target_role is None or target_role.code != SECOND_LINE_ROLE:
+            raise BizException(
+                ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                "权限类工单只能转派给二线工程师",
+            )
+        if target.expert_group != "account":
+            raise BizException(
+                ErrorCode.TICKET_PERMISSION_FORCE_SECOND_LINE,
+                "权限类工单只能转派给「账号权限」组二线",
+            )
+
+        from_group = ticket.group_code
+        from_assignee_id = ticket.assignee_id
+        # 权限类必须落在账号组：存量里被误派的单借这次转派一并归位
+        ticket.group_code = "account"
+        ticket.is_permission = 1
+        ticket.assignee_id = target.id
+        ticket.status = "assigned"
+        target_label = target.name or target.username
+        self.repo.add_event(
+            BizTicketEvent(
+                ticket_id=ticket.id,
+                action="redirect",
+                operator_id=user.id,
+                operator_name=self._raw_name(user),
+                summary=f"错分转派：{data.reason}（转给 {target_label}）",
+                payload={
+                    "from": "assigned",
+                    "to": "assigned",
+                    "mode": "transfer",
+                    "reason": data.reason,
+                    "from_group": from_group,
+                    "to_group": "account",
+                    "from_assignee_id": from_assignee_id,
+                    "to_assignee_id": target.id,
+                    "to_assignee_name": target_label,
+                },
+            )
+        )
+        await op_log_service.record(
+            self.db,
+            user,
+            module="ticket",
+            action="redirect",
+            target=f"ticket:{ticket.ticket_no}",
+            detail={"reason": data.reason, "transfer_to": target.id},
             ip=ip,
         )
         await self.db.commit()

@@ -27,10 +27,18 @@ const ACTION_LABEL: Record<string, string> = {
   reply: '回复',
   submit_review: '提交复核',
   redirect: '错分退回',
+  fix_permission: '修正权限类标记',
   confirm: '报单人验收',
   effectiveness: '有效性回填（旧）',
   batch_merge: '并入批次',
   close: '关闭',
+}
+
+// 同一个 action=redirect 承载两种语义：普通单退回一线 vs 权限类转派账号组，
+// 只看 action 会把转派也显示成「错分退回」，误导看时间线的人
+function eventLabel(e: { action: string; payload?: Record<string, any> | null }): string {
+  if (e.action === 'redirect' && e.payload?.mode === 'transfer') return '错分转派'
+  return ACTION_LABEL[e.action] ?? e.action
 }
 
 const userStore = useUserStore()
@@ -176,15 +184,25 @@ const GROUPS = [
 const redirectVisible = ref(false)
 const redirectSubmitting = ref(false)
 const redirectRow = ref<TicketItem | null>(null)
-const redirectForm = reactive({ reason: '', suggest_group_code: '', suggest_assignee_id: undefined as number | undefined })
+const redirectForm = reactive({
+  reason: '',
+  suggest_group_code: '',
+  suggest_assignee_id: undefined as number | undefined,
+  transferee_id: undefined as number | undefined,
+})
 const suggestAssignees = ref<{ id: number; name: string }[]>([])
+// 权限类不能退回一线（账号问题必须二线处理），同一个入口改成"转派账号组"：
+// 状态保持已分派、直接换处理人，一线队列里不会出现这张单的红标
+const isTransferMode = computed(() => redirectRow.value?.is_permission === 1)
 
 function openRedirect(row: TicketItem): void {
   redirectRow.value = row
   redirectForm.reason = ''
-  // 默认建议换组：选一个不同于当前组的；本组错人则不换组
-  redirectForm.suggest_group_code = row.group_code === 'desk' ? 'network' : 'desk'
   redirectForm.suggest_assignee_id = undefined
+  redirectForm.transferee_id = undefined
+  // 权限类固定转给账号权限组；普通单默认建议换一个组，本组错人则不换组
+  redirectForm.suggest_group_code =
+    row.is_permission === 1 ? 'account' : row.group_code === 'desk' ? 'network' : 'desk'
   void loadSuggestAssignees()
   redirectVisible.value = true
 }
@@ -209,14 +227,26 @@ async function doRedirect(): Promise<void> {
     ElMessage.warning('请填写错分原因（用于 badcase 分类）')
     return
   }
+  if (isTransferMode.value && !redirectForm.transferee_id) {
+    ElMessage.warning('权限类工单不能退回一线，请选择账号权限组的接收人')
+    return
+  }
   redirectSubmitting.value = true
   try {
     await ticketApi.redirect(redirectRow.value.id, {
       reason: redirectForm.reason.trim(),
-      suggest_group_code: redirectForm.suggest_group_code || undefined,
-      suggest_assignee_id: redirectForm.suggest_assignee_id,
+      ...(isTransferMode.value
+        ? { transferee_id: redirectForm.transferee_id }
+        : {
+            suggest_group_code: redirectForm.suggest_group_code || undefined,
+            suggest_assignee_id: redirectForm.suggest_assignee_id,
+          }),
     })
-    ElMessage.success('已退回待分派池，一线会在队列看到红标并重新处理')
+    ElMessage.success(
+      isTransferMode.value
+        ? '已转派给账号权限组二线，工单仍是已分派，不会退回一线'
+        : '已退回待分派池，一线会在队列看到红标并重新处理'
+    )
     redirectVisible.value = false
     await reset()
   } finally {
@@ -344,12 +374,12 @@ async function openDetail(row: TicketItem): Promise<void> {
               回复
             </el-button>
             <el-button
-              v-if="row.status === 'assigned' && row.is_permission === 0"
+              v-if="row.status === 'assigned'"
               link
-              type="danger"
+              :type="row.is_permission === 1 ? 'warning' : 'danger'"
               @click="openRedirect(row)"
             >
-              错分退回
+              {{ row.is_permission === 1 ? '转派账号组' : '错分退回' }}
             </el-button>
             <el-button link @click="openDetail(row)">详情</el-button>
             <span v-if="row.status === 'closed'" class="muted">已闭环</span>
@@ -449,17 +479,31 @@ async function openDetail(row: TicketItem): Promise<void> {
       </template>
     </el-dialog>
 
-    <!-- 错分退回 -->
-    <el-dialog v-model="redirectVisible" title="错分退回" width="560px" destroy-on-close>
+    <!-- 错分退回（普通单）/ 转派账号组（权限类单） -->
+    <el-dialog
+      v-model="redirectVisible"
+      :title="isTransferMode ? '转派账号权限组' : '错分退回'"
+      width="560px"
+      destroy-on-close
+    >
       <div v-if="redirectRow" class="handle-head">
         <div class="muted">{{ redirectRow.ticket_no }} · {{ redirectRow.group_name }}</div>
         <div class="handle-title">{{ redirectRow.title }}</div>
       </div>
       <el-alert
+        v-if="isTransferMode"
         type="warning"
         :closable="false"
         show-icon
-        title="确认这张单派错了？退回后回到一线「待分派」队列并打红标，由一线重新分派。权限类工单不可退回。"
+        title="权限类工单必须二线处理，不能退回一线。选账号权限组的接收人直接转派，工单保持「已分派」。"
+        class="tip"
+      />
+      <el-alert
+        v-else
+        type="warning"
+        :closable="false"
+        show-icon
+        title="确认这张单派错了？退回后回到一线「待分派」队列并打红标，由一线重新分派。"
         class="tip"
       />
       <el-form label-width="110px">
@@ -473,30 +517,50 @@ async function openDetail(row: TicketItem): Promise<void> {
             placeholder="例：这是打印机驱动问题，应归桌面组，误派到网络组"
           />
         </el-form-item>
-        <el-form-item label="建议专业组">
+        <el-form-item v-if="isTransferMode" label="转派给" required>
           <el-select
-            v-model="redirectForm.suggest_group_code"
-            placeholder="请选择"
-            style="width: 100%"
-            @change="loadSuggestAssignees"
-          >
-            <el-option v-for="g in GROUPS" :key="g.code" :label="g.name" :value="g.code" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="建议处理人">
-          <el-select
-            v-model="redirectForm.suggest_assignee_id"
-            placeholder="可留空，由一线决定"
-            clearable
+            v-model="redirectForm.transferee_id"
+            placeholder="选择账号权限组二线"
             style="width: 100%"
           >
             <el-option v-for="a in suggestAssignees" :key="a.id" :label="a.name" :value="a.id" />
           </el-select>
+          <div v-if="!suggestAssignees.length" class="form-tip">
+            账号权限组暂无可用的二线工程师，请先在用户管理里配置
+          </div>
         </el-form-item>
+        <template v-else>
+          <el-form-item label="建议专业组">
+            <el-select
+              v-model="redirectForm.suggest_group_code"
+              placeholder="请选择"
+              style="width: 100%"
+              @change="loadSuggestAssignees"
+            >
+              <el-option v-for="g in GROUPS" :key="g.code" :label="g.name" :value="g.code" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="建议处理人">
+            <el-select
+              v-model="redirectForm.suggest_assignee_id"
+              placeholder="可留空，由一线决定"
+              clearable
+              style="width: 100%"
+            >
+              <el-option v-for="a in suggestAssignees" :key="a.id" :label="a.name" :value="a.id" />
+            </el-select>
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="redirectVisible = false">取消</el-button>
-        <el-button type="danger" :loading="redirectSubmitting" @click="doRedirect">确认退回</el-button>
+        <el-button
+          :type="isTransferMode ? 'primary' : 'danger'"
+          :loading="redirectSubmitting"
+          @click="doRedirect"
+        >
+          {{ isTransferMode ? '确认转派' : '确认退回' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -520,7 +584,7 @@ async function openDetail(row: TicketItem): Promise<void> {
             :timestamp="formatTime(e.create_at)"
             placement="top"
           >
-            <b>{{ ACTION_LABEL[e.action] ?? e.action }}</b>
+            <b>{{ eventLabel(e) }}</b>
             <div v-if="e.action === 'confirm' && e.payload?.reporter_name" class="event-payload-row">
               <span>报单人：{{ e.payload.reporter_name }}</span>
               <span>验收人：{{ e.payload.verifier_name ?? e.operator_name }}</span>
@@ -530,6 +594,7 @@ async function openDetail(row: TicketItem): Promise<void> {
               <span>错分原因：{{ e.payload.reason }}</span>
               <span v-if="e.payload.suggest_group_name">建议组：{{ e.payload.suggest_group_name }}</span>
               <span v-if="e.payload.suggest_assignee_name">建议人：{{ e.payload.suggest_assignee_name }}</span>
+              <span v-if="e.payload.to_assignee_name">转给：{{ e.payload.to_assignee_name }}</span>
             </div>
             <div v-else-if="e.payload?.operator_name || e.payload?.assignee_name" class="event-payload-row">
               <span v-if="e.payload.operator_name">操作人：{{ e.payload.operator_name }}</span>
@@ -673,5 +738,12 @@ async function openDetail(row: TicketItem): Promise<void> {
   border-radius: 4px;
   padding: 0 6px;
   font-size: 11px;
+}
+
+.form-tip {
+  color: var(--sd-danger);
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 4px;
 }
 </style>

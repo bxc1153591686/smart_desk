@@ -202,6 +202,19 @@ def is_permission_ticket(title: str | None, description: str | None) -> bool:
     return any(word in text for word in PERMISSION_KEYWORDS)
 
 
+def resolve_permission(
+    group_code: str | None, title: str | None, description: str | None
+) -> int:
+    """权限类标记的唯一口径：账号权限组一律 1，其余组按标题/描述关键词再判。
+
+    建单、改组、改派三处都走这里。分开写会漂移：建单时选了账号组→置 1，
+    之后改派到桌面组却不重算，就会出现"看着是设备故障、实际被当权限类拦"的单。
+    """
+    if group_code == "account":
+        return 1
+    return 1 if is_permission_ticket(title, description) else 0
+
+
 def recommend(title: str | None, description: str | None) -> Recommendation:
     """产出建议分组 + 是否权限类 + 是否强制二线。
 
