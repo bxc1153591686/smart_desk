@@ -6,11 +6,11 @@
 callback/tool/agent 抽象在这个阶段全是额外的心智负担，而 LangSmith 追踪到阶段三才接，
 届时用 SDK 包一层即可，不必现在把依赖绑死在某个编排框架上。
 
-## 为什么不做流式（SSE）
-
-流式会让"引用标注"变成半截状态：模型吐到一半时还不能确定最终用了哪几段资料，
-落库要么写半截回答、要么再补一次更新，而 ai_chat_message 设计成只增不改。
-阶段一一次回答 2~4 秒，前端给等待态即可；流式留到有真实体验诉求时再改。
+## 流式为什么只用于问答页
+问答页要"边生成边显示"的体验，所以单独提供 `chat_stream`：流中只吐文本增量，
+模型用量与最终正文在最后一项 `LlmReply` 里给——落库仍是一次性写完整消息，
+`ai_chat_message` 的"只增不改"不变。评估批量跑、Agent 工具循环继续走非流式 `chat`。
+不支持流式的兼容端点（少数本地模型）会在首包就报错，页面自动回退到一次性回答。
 
 ## 为什么 429 要单独提示
 
@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -95,6 +96,19 @@ class LlmClient(Protocol):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> LlmReply: ...
+
+    def chat_stream(
+        self,
+        messages: list[LlmMessage],
+        *,
+        model: str | None = None,
+    ) -> AsyncIterator[str | LlmReply]:
+        """流式问答：前面 yield 文本增量，最后一项 yield LlmReply（用量与完整正文）。
+
+        用"增量里夹一个终值"而不是把用量挂在实例上：llm 是进程级单例，
+        挂实例状态会让并发请求互相串味。
+        """
+        ...
 
     async def chat_with_tools(
         self,
@@ -194,6 +208,88 @@ class DashScopeLlm:
             cost_ms=cost_ms,
         )
 
+    async def chat_stream(
+        self,
+        messages: list[LlmMessage],
+        *,
+        model: str | None = None,
+    ) -> AsyncIterator[str | LlmReply]:
+        """OpenAI 兼容流式：逐块吐 delta，最后一项给用量与完整正文。
+
+        不设 stream_options：部分兼容端点（本地/代理）不认这个字段，
+        宁可 token 记 0，也不能让流式问答整体失败。
+        """
+        payload: dict[str, Any] = {
+            "model": model or self._model,
+            "messages": messages,
+            "temperature": self._temperature,
+            "max_tokens": self._max_tokens,
+            "stream": True,
+        }
+        started = time.perf_counter()
+        pieces: list[str] = []
+        usage: dict[str, Any] = {}
+        resp_model = payload["model"]
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                async with client.stream(
+                    "POST",
+                    self._url,
+                    headers={"Authorization": f"Bearer {self._key}"},
+                    json=payload,
+                ) as resp:
+                    if resp.status_code == 429:
+                        raise BizException(
+                            ErrorCode.MODEL_CALL_FAILED, "模型调用频率超限，请稍后重试", 429
+                        )
+                    if resp.status_code != 200:
+                        raw = (await resp.aread())[:200].decode("utf-8", errors="replace")
+                        raise BizException(
+                            ErrorCode.MODEL_CALL_FAILED,
+                            f"模型服务返回 {resp.status_code}：{raw}",
+                            502,
+                        )
+                    async for line in resp.aiter_lines():
+                        line = line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if raw == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(chunk, dict):
+                            continue
+                        if chunk.get("model"):
+                            resp_model = str(chunk["model"])
+                        if isinstance(chunk.get("usage"), dict):
+                            usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = (choices[0] or {}).get("delta") or {}
+                        piece = delta.get("content")
+                        if piece:
+                            pieces.append(str(piece))
+                            yield str(piece)
+        except httpx.TimeoutException as exc:
+            raise BizException(
+                ErrorCode.MODEL_CALL_FAILED, f"模型响应超时（{self._timeout:.0f}s），请重试", 504
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise BizException(ErrorCode.MODEL_CALL_FAILED, f"模型请求失败：{exc}", 502) from exc
+
+        yield LlmReply(
+            content="".join(pieces),
+            model=resp_model,
+            provider=self.provider,
+            token_in=int(usage.get("prompt_tokens") or 0),
+            token_out=int(usage.get("completion_tokens") or 0),
+            cost_ms=int((time.perf_counter() - started) * 1000),
+        )
+
     async def chat_with_tools(
         self,
         messages: list[LlmMessage],
@@ -272,6 +368,18 @@ class StubLlm:
             token_out=20,
             cost_ms=1,
         )
+
+    async def chat_stream(
+        self,
+        messages: list[LlmMessage],
+        *,
+        model: str | None = None,
+    ) -> AsyncIterator[str | LlmReply]:
+        """测试替身：把固定回答切片吐出，验证 SSE 解析与逐字渲染，不验证模型质量。"""
+        reply = await self.chat(messages, model=model)
+        for start in range(0, len(reply.content), 8):
+            yield reply.content[start : start + 8]
+        yield reply
 
     async def chat_with_tools(
         self,

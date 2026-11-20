@@ -25,13 +25,15 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from app.core.config import settings
-from app.rag.llm import LlmMessage, get_llm
+from app.rag.llm import LlmMessage, LlmReply, get_llm
 from app.schemas.kb import KbSearchHit
 
-SYSTEM_PROMPT = """你是企业 IT 服务台的内部知识助手，只依据给定的【参考资料】回答同事的问题。
+SYSTEM_PROMPT_STANDARD = """你是企业 IT 服务台的内部知识助手，
+只依据给定的【参考资料】回答同事的问题。
 
 必须遵守：
 1. 只能使用【参考资料】中的信息，不得引入资料外的常识、经验或推测。
@@ -41,6 +43,24 @@ SYSTEM_PROMPT = """你是企业 IT 服务台的内部知识助手，只依据给
 4. 先给结论（1~2 句），再给可执行的操作步骤（有序列表）。
 5. 不要用"根据参考资料""以下是我的回答"这类开场套话，也不要在结尾写"如需帮助请联系"之类客套。
 6. 用简体中文，控制在 400 字以内。"""
+
+SYSTEM_PROMPT_CONCISE = """你是企业 IT 服务台的内部知识助手，只依据【参考资料】回答。
+
+必须遵守：
+1. 只使用资料中的信息，每个结论后标 [n]；编号只能取资料中已有的编号。
+2. 资料不足直接说"现有资料未覆盖"，不得编造步骤、电话、时限、审批人。
+3. 先一句话给结论，再最多 3 条编号步骤，每条不超过 25 字。
+4. 不复述问题、不写开场套话与客套，用简体中文，全文不超过 150 字。"""
+
+# 两套提示词模板：同一问题切换后，结构（详述 vs 三步）与篇幅应肉眼可辨。
+# 模板只换 system 段，检索口径、引用校验、资料不足判定完全不变——
+# 这样"模板对比"测的是表达差异，不会把检索差异误算成模板效果。
+PROMPT_TEMPLATES: dict[str, dict[str, str]] = {
+    "standard": {"label": "标准详解", "prompt": SYSTEM_PROMPT_STANDARD},
+    "concise": {"label": "精简速答", "prompt": SYSTEM_PROMPT_CONCISE},
+}
+
+SYSTEM_PROMPT = SYSTEM_PROMPT_STANDARD  # 兼容旧引用
 
 # 模型"承认没依据"的常见说法：用于生成后判定，不用于改写回答
 _INSUFFICIENT_MARKERS = ("未覆盖", "没有相关", "资料不足", "未提及", "无法回答", "没有提到")
@@ -147,10 +167,12 @@ def compose_messages(
     question: str,
     hits: list[KbSearchHit],
     history: list[LlmMessage] | None = None,
+    template: str = "standard",
 ) -> list[LlmMessage]:
-    """system（含资料）+ 历史轮次 + 本轮问题。"""
+    """system（模板 + 资料）+ 历史轮次 + 本轮问题。"""
+    system = PROMPT_TEMPLATES.get(template, PROMPT_TEMPLATES["standard"])["prompt"]
     messages: list[LlmMessage] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system},
         {
             "role": "system",
             "content": "【参考资料】\n" + build_context(hits),
@@ -215,6 +237,7 @@ async def answer(
     history: list[LlmMessage] | None = None,
     model: str | None = None,
     min_score: float | None = None,
+    template: str = "standard",
 ) -> RagAnswer:
     """走完生成段：资料不足直接短路；否则组装提示词、调用模型、解析引用。"""
     if is_insufficient(hits, min_score):
@@ -222,8 +245,60 @@ async def answer(
 
     started = time.perf_counter()
     llm = get_llm()
-    reply = await llm.chat(compose_messages(question, hits, history), model=model)
-    content = _clean_reply(reply.content)
+    reply = await llm.chat(
+        compose_messages(question, hits, history, template=template), model=model
+    )
+    return _build_answer(_clean_reply(reply.content), hits, reply, started)
+
+
+async def answer_stream(
+    question: str,
+    hits: list[KbSearchHit],
+    *,
+    history: list[LlmMessage] | None = None,
+    model: str | None = None,
+    min_score: float | None = None,
+    template: str = "standard",
+) -> AsyncIterator[str | RagAnswer]:
+    """流式生成：先逐块 yield 正文增量，最后一项 yield RagAnswer（引用/口径/用量）。
+
+    资料不足时只 yield 固定话术和对应 RagAnswer，不调模型——这条闸与非流式完全一致，
+    不能因为开了流式就让模型有机会编造。
+    """
+    if is_insufficient(hits, min_score):
+        fixed = insufficient_answer(hits, min_score)
+        yield fixed.answer
+        yield fixed
+        return
+
+    started = time.perf_counter()
+    llm = get_llm()
+    pieces: list[str] = []
+    reply: LlmReply | None = None
+    async for item in llm.chat_stream(
+        compose_messages(question, hits, history, template=template), model=model
+    ):
+        if isinstance(item, str):
+            pieces.append(item)
+            yield item
+        else:
+            reply = item
+    if reply is None:
+        reply = LlmReply(
+            content="".join(pieces),
+            model=model or "",
+            provider="",
+            token_in=0,
+            token_out=0,
+            cost_ms=int((time.perf_counter() - started) * 1000),
+        )
+    yield _build_answer(_clean_reply("".join(pieces)), hits, reply, started)
+
+
+def _build_answer(
+    content: str, hits: list[KbSearchHit], reply: LlmReply, started: float
+) -> RagAnswer:
+    """非流式与流式共用的收尾：引用解析、 grounded 判定、耗时与用量落位。"""
     citations = parse_citations(content, hits)
 
     note: str | None = None

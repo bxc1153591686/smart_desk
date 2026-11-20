@@ -4,11 +4,17 @@
 会话私有性不在权限码里，而在查询条件里（带 user_id），别人的会话一律 404。
 """
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 
 from app.core.deps import CurrentUser, DbSession, require_permission
+from app.core.exceptions import BizException
 from app.core.response import ApiResponse, PageResult
 from app.schemas.chat import (
     ChatAskIn,
@@ -89,6 +95,55 @@ async def ask(
     db: DbSession, user: CanChat, request: Request, data: ChatAskIn
 ) -> ApiResponse[ChatAskOut]:
     return ApiResponse.ok(await ChatService(db).ask(data, user, client_ip(request)))
+
+
+@router.post("/ask/stream", summary="流式提问（SSE：delta → done / error）")
+async def ask_stream(
+    db: DbSession, user: CanChat, request: Request, data: ChatAskIn
+) -> StreamingResponse:
+    """SSE 流式问答：先推正文增量，最后推一次 done（含会话/消息/引用）。
+
+    用队列把 Service 的回调转成事件流：Service 只管"有字就回调"，不关心传输方式。
+    客户端断开时 generator 的 finally 取消后台任务；Service 的落库是单事务，
+    取消只会让这次回答回滚，不会出现"问题在、回答不在"的半截状态。
+    """
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def emit(event: dict) -> None:
+        await queue.put(event)
+
+    async def produce() -> None:
+        try:
+
+            async def push(text: str) -> None:
+                await emit({"type": "delta", "text": text})
+
+            out = await ChatService(db).ask(data, user, client_ip(request), on_delta=push)
+            await emit({"type": "done", "data": jsonable_encoder(out)})
+        except Exception as exc:
+            msg = exc.msg if isinstance(exc, BizException) else "生成失败，请重试"
+            await emit({"type": "error", "message": msg})
+        finally:
+            await queue.put(None)
+
+    task = asyncio.create_task(produce())
+
+    async def events() -> AsyncIterator[str]:
+        try:
+            while True:
+                event = await queue.get()
+                if event is None:
+                    break
+                yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/models", summary="可选模型（来自模型服务配置）")

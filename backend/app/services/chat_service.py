@@ -8,16 +8,18 @@ result_status）+ `ai_chat_session` 一行更新（消息数、最后时间、�
 
 ## 会话记忆的注入口径（设计 3.11）
 
-- 最近 `memory_turns` 轮：全文注入，保留指代（"那 VPN 呢"这类问题必须靠上文才答得对）；
-- 更早轮次：只注入一句"此前讨论过：A；B"，不注入完整问答——早期结论容易被当成本轮依据，
-  而本轮该依据的是新检索到的资料；
-- 新建会话即清零，不做跨会话记忆：会话就是用户的隔离边界。
+- **会话内持续记忆**：只要还在同一会话里，之前问过的全部问答都注入；开新会话即清零，
+  会话就是记忆的边界（不做跨会话记忆，那是另一个用户边界问题）。
+- **只按长度兜底**：`memory_max_chars` 满了才从最早处截断，截掉的部分折成一句
+  "此前讨论过：A；B"——让模型知道聊过，但不把早期结论当成本轮依据。
+- **`memory_turns > 0`**：退回"最近 K 轮"，只用于演示对比或排查上下文过长。
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from sqlalchemy import select
@@ -28,8 +30,9 @@ from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.chat import AiChatMessage, AiChatSession, AiExecRecord
 from app.models.model_config import AiModelConfig
-from app.rag import pipeline, rewrite
+from app.rag import conversation, memory, pipeline, rewrite
 from app.rag.llm import LlmMessage
+from app.rag.pipeline import RagAnswer
 from app.repositories.chat_repo import ChatRepository
 from app.schemas.chat import (
     ChatAskIn,
@@ -39,6 +42,7 @@ from app.schemas.chat import (
     ChatSessionIn,
     ChatSessionOut,
 )
+from app.schemas.kb import KbSearchOut
 from app.services import op_log_service
 from app.services.faq_search import merge_faq_hits, search_faq
 from app.services.kb_service import KbService
@@ -111,7 +115,19 @@ class ChatService:
         return self._session_out(session), await self._messages_out(rows), total
 
     # ------------------------------------------------------------------ 提问
-    async def ask(self, data: ChatAskIn, user: CurrentUser, ip: str | None) -> ChatAskOut:
+    async def ask(
+        self,
+        data: ChatAskIn,
+        user: CurrentUser,
+        ip: str | None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> ChatAskOut:
+        """一次提问。
+
+        `on_delta` 不为空时走流式生成：每段正文回调一次，但落库仍在本方法末尾一次性完成——
+        消息表只增不改，流式只是"边算边显示"，不是"边写库"。非流式路径（评估/Agent/关闭流式的页面）
+        保持原样，两者共用同一套检索、引用校验与执行记录口径。
+        """
         started = time.perf_counter()
         question = data.question.strip()
         now = datetime.now()
@@ -142,28 +158,56 @@ class ChatService:
 
         top_k = data.top_k or settings.rag_top_k
 
-        # 多轮追问先消解指代：检索用改写后的独立问句，生成仍用原问句 + 历史。
-        # 改写失败只降级（extra 为空），不能因此答不出——见 rag/rewrite 的约束。
-        extra: list[str] = []
+        # 会话状态类提问（"上一个问题是什么""我问过哪些问题"）：答案在历史里，不在知识库里。
+        # 这类问题若走"检索 + 生成"，system 提示的"只依据参考资料"会和历史注入互相打架，
+        # 实测会把更早的一轮答成"上一个问题"。所以直接短路：不检索、不调模型、不产出引用。
+        meta = conversation.answer(question, history)
+
+        search: KbSearchOut | None = None
         rewritten: str | None = None
         rewrite_note: str | None = None
-        if data.rewrite is not False and history:
-            outcome = await rewrite.rewrite_followup(question, history, model=data.model)
-            if outcome.applied:
-                rewritten = outcome.text
-                extra = [rewritten]
-            else:
-                rewrite_note = outcome.note
+        rag: RagAnswer
+        if meta is not None:
+            rag = meta
+        else:
+            # 多轮追问先消解指代：检索用改写后的独立问句，生成仍用原问句 + 历史。
+            # 改写失败只降级（extra 为空），不能因此答不出——见 rag/rewrite 的约束。
+            extra: list[str] = []
+            if data.rewrite is not False and history:
+                outcome = await rewrite.rewrite_followup(question, history, model=data.model)
+                if outcome.applied:
+                    rewritten = outcome.text
+                    extra = [rewritten]
+                else:
+                    rewrite_note = outcome.note
 
-        search = await KbService(self.db).search(
-            question, top_k, None, mode=data.retrieval_mode, extra_queries=extra
-        )
-        # 生效 FAQ 与知识库片段同池竞争：FAQ 是高精度短答案，不该被长文档淹没，
-        # 也不该绕开同一道余弦阈值（search_faq 内部已按 RAG_MIN_SCORE 截断）。
-        faq_hits = await search_faq(question, self.db, top_k)
-        if faq_hits:
-            search.hits = merge_faq_hits(search.hits, faq_hits, top_k)
-        rag = await pipeline.answer(question, search.hits, history=history, model=data.model)
+            search = await KbService(self.db).search(
+                question,
+                top_k,
+                None,
+                mode=data.retrieval_mode,
+                extra_queries=extra,
+                graph=data.graph,
+            )
+            # 生效 FAQ 与知识库片段同池竞争：FAQ 是高精度短答案，不该被长文档淹没，
+            # 也不该绕开同一道余弦阈值（search_faq 内部已按 RAG_MIN_SCORE 截断）。
+            faq_hits = await search_faq(question, self.db, top_k)
+            if faq_hits:
+                search.hits = merge_faq_hits(search.hits, faq_hits, top_k)
+            template = data.template or "standard"
+            if on_delta is None:
+                rag = await pipeline.answer(
+                    question, search.hits, history=history, model=data.model, template=template
+                )
+            else:
+                rag = RagAnswer(answer="")
+                async for item in pipeline.answer_stream(
+                    question, search.hits, history=history, model=data.model, template=template
+                ):
+                    if isinstance(item, str):
+                        await on_delta(item)
+                    else:
+                        rag = item
 
         a_msg = AiChatMessage(
             session_id=session.id,
@@ -182,13 +226,14 @@ class ChatService:
             agent_id=AGENT_ID,
             session_id=session.id,
             message_id=a_msg.id,
-            model=rag.model or data.model or settings.llm_model,
+            # 会话状态类提问没调模型：如实记 "-"，不能挂上默认模型冒充一次生成
+            model="-" if meta else (rag.model or data.model or settings.llm_model),
             provider=rag.provider or ("-" if rag.insufficient else settings.llm_provider),
             query=question[:500],
             cost_ms=int((time.perf_counter() - started) * 1000),
             tool_calls=0,
-            # 检索 + 生成两步：步数如实记，别为了好看写 1；有改写则多一步
-            steps=(1 if rag.insufficient else 2) + (1 if rewritten else 0),
+            # 检索 + 生成两步：步数如实记，别为了好看写 1；有改写则多一步；会话回顾只有取历史一步
+            steps=1 if meta else (1 if rag.insufficient else 2) + (1 if rewritten else 0),
             result_status=status,
             error_msg=rag.note,
             create_at=datetime.now(),
@@ -199,7 +244,8 @@ class ChatService:
 
         session.message_count = (session.message_count or 0) + 2
         session.last_message_at = datetime.now()
-        session.model = rag.model or data.model or session.model
+        if not meta:
+            session.model = rag.model or data.model or session.model
         session.agent_id = AGENT_ID
         if created or not session.title or session.title == "新会话":
             session.title = question[:_TITLE_LEN]
@@ -208,18 +254,22 @@ class ChatService:
         await self.db.refresh(session)
 
         # 提示按"影响回答的先后"排：改写降级 → 生成侧的引用问题 → 检索侧的口径说明
-        note = "；".join(x for x in (rewrite_note, rag.note, search.note) if x) or None
+        note = "；".join(x for x in (rewrite_note, rag.note, search.note if search else None) if x)
+        note = note or None
 
         return ChatAskOut(
             session=self._session_out(session),
             question=self._message_out(q_msg),
             answer=self._message_out(a_msg, note=note, result_status=status),
-            hits=[h.model_dump() for h in search.hits],
+            hits=[h.model_dump() for h in search.hits] if search else [],
             insufficient=rag.insufficient,
             grounded=rag.grounded,
-            retrieval_mode=search.mode,
+            # 会话回顾不检索：用独立取值，页面显示"对话上下文"而不是随便一种检索方式
+            retrieval_mode=search.mode if search else "conversation",
             rewritten_query=rewritten,
-            queries=search.queries,
+            queries=search.queries if search else [],
+            modules=[m.model_dump() for m in search.modules] if search else [],
+            graph_backend=search.graph_backend if search else "off",
             note=note,
             took_ms=int((time.perf_counter() - started) * 1000),
             model=session.model,
@@ -256,27 +306,30 @@ class ChatService:
 
     # ------------------------------------------------------------------ 内部
     async def _build_history(self, session: AiChatSession) -> list[LlmMessage]:
-        limit = settings.memory_turns * 2
-        recent = await self.repo.recent_messages(session.id, limit)
-        if not recent:
+        """整会话记忆：同一会话里问过的都带着，直到用户新建会话。
+
+        只有两个出口会缩短它：`memory_turns > 0`（演示对比用）与 `memory_max_chars`
+        （防上下文塞满）。被长度挤掉的最早那几轮折成一句"此前还讨论过…"，
+        既不让模型以为没聊过，也不让旧结论顶替本轮检索到的资料。
+        """
+        rows = await self.repo.all_messages(session.id)
+        kept, dropped = memory.build(
+            rows, max_chars=settings.memory_max_chars, max_turns=settings.memory_turns
+        )
+        if not kept:
             return []
 
         out: list[LlmMessage] = []
-        total = await self.repo.count_messages(session.id)
-        if total > len(recent):
-            early = await self.repo.early_user_questions(session.id, 3)
-            if early:
-                joined = "；".join(q[:20] for q in early)
-                out.append(
-                    {
-                        "role": "system",
-                        "content": f"本会话此前还讨论过：{joined}。仅作上下文提示，"
-                        "本轮结论仍须以本轮参考资料为准。",
-                    }
-                )
-        for m in recent:
-            if m.role in ("user", "assistant") and m.content:
-                out.append({"role": m.role, "content": m.content})
+        if dropped:
+            joined = "；".join(q[:20] for q in dropped[-3:])
+            out.append(
+                {
+                    "role": "system",
+                    "content": f"本会话此前还讨论过：{joined}（更早的问答因篇幅省略）。"
+                    "仅作上下文提示，本轮结论仍须以本轮参考资料为准。",
+                }
+            )
+        out.extend(kept)
         return out
 
     async def _messages_out(self, rows: list[AiChatMessage]) -> list[ChatMessageOut]:

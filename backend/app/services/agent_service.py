@@ -30,6 +30,8 @@ from app.core.deps import CurrentUser
 from app.core.exceptions import BizException, ErrorCode
 from app.models.agent_config import AiAgentConfig
 from app.models.chat import AiExecRecord
+from app.models.model_config import AiModelConfig
+from app.rag import memory
 from app.repositories.chat_repo import ChatRepository
 from app.schemas.agent import (
     AgentOut,
@@ -120,6 +122,11 @@ class AgentService:
             raise BizException(
                 ErrorCode.AGENT_DISABLED, f"智能体「{spec.name}」已停用，先在编排页启用", 400
             )
+        # 试跑页只让选、不让填，但 API 直调仍可能塞无效模型名。这里兜一道白名单：
+        # 留空表示用智能体/环境默认（历史配置可能不在清单里，不能误伤），只有显式
+        # 传入的模型才校验——允许集合与 /chat/models 同源，避免两处口径漂移。
+        if data.model:
+            await self._ensure_model_allowed(data.model)
 
         history = None
         if data.session_id:
@@ -263,6 +270,27 @@ class AgentService:
         )
 
     # ------------------------------------------------------------------ 内部
+    async def _ensure_model_allowed(self, model: str) -> None:
+        """显式传入的模型必须在可用清单里，否则立即 400，别等到调用模型才失败。
+
+        允许集合与 ChatService.models() 保持一致：启用的模型服务配置 + .env 默认模型
+        （没配过模型服务时清单接口就回退到它）。这样下拉里能选的一定能通过校验。
+        """
+        names = (
+            await self.db.scalars(
+                select(AiModelConfig.model_name).where(
+                    AiModelConfig.enabled == 1, AiModelConfig.is_deleted == 0
+                )
+            )
+        ).all()
+        allowed = set(names) | {settings.llm_model}
+        if model not in allowed:
+            raise BizException(
+                ErrorCode.PARAM_INVALID,
+                f"模型「{model}」不在可用清单中，请从下拉选择或留空使用默认模型",
+                400,
+            )
+
     async def _configs(self) -> dict[str, AiAgentConfig]:
         rows = (
             await self.db.scalars(select(AiAgentConfig).where(AiAgentConfig.is_deleted == 0))
@@ -279,16 +307,18 @@ class AgentService:
         ).first()
 
     async def _history(self, session_id: int, user: CurrentUser):
-        """只读注入：会话必须属于本人，否则等于让 A 用 B 的上下文跑智能体。"""
+        """只读注入：会话必须属于本人，否则等于让 A 用 B 的上下文跑智能体。
+
+        记忆口径与知识问答一致（见 app/rag/memory.py）：会话内持续记忆，开新会话清零。
+        """
         session = await ChatRepository(self.db).get_session(session_id, user.id)
         if session is None:
             raise BizException(ErrorCode.CHAT_SESSION_NOT_FOUND, "会话不存在或已删除", 404)
-        rows = await ChatRepository(self.db).recent_messages(session_id, settings.memory_turns * 2)
-        return [
-            {"role": m.role, "content": m.content or ""}
-            for m in rows
-            if m.role in ("user", "assistant") and m.content
-        ]
+        rows = await ChatRepository(self.db).all_messages(session_id)
+        kept, _ = memory.build(
+            rows, max_chars=settings.memory_max_chars, max_turns=settings.memory_turns
+        )
+        return kept
 
     @staticmethod
     def _require_spec(agent_id: str) -> AgentSpec:

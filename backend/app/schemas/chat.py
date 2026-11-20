@@ -44,6 +44,12 @@ class ChatAskIn(BaseModel):
     rewrite: bool | None = Field(
         default=None, description="多轮追问是否改写为独立问句；不传用配置默认值"
     )
+    template: Literal["standard", "concise"] | None = Field(
+        default=None, description="回答模板：standard=标准详解，concise=精简速答；不传用标准"
+    )
+    graph: bool | None = Field(
+        default=None, description="是否启用 GraphRAG 图检索；不传用配置默认值"
+    )
 
 
 class ChatAskOut(BaseModel):
@@ -60,6 +66,10 @@ class ChatAskOut(BaseModel):
         default=None, description="多轮追问改写出的独立问句；None 表示未改写/改写失败"
     )
     queries: list[str] = Field(default_factory=list, description="实际参与检索的问句")
+    modules: list[dict] = Field(
+        default_factory=list, description="本次启用的 RAG 模块清单（ModularRAG 策略展示）"
+    )
+    graph_backend: str = Field(default="off", description="图检索后端：neo4j / memory / off")
     note: str | None = None
     took_ms: int = 0
     model: str | None = None

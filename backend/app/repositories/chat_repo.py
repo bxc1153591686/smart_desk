@@ -65,6 +65,17 @@ class ChatRepository:
         ).all()
         return list(reversed(rows))
 
+    async def all_messages(self, session_id: int) -> list[AiChatMessage]:
+        """整会话消息（正序）：会话内持续记忆要的是完整上文，由 `rag/memory` 再按长度裁剪。"""
+        rows = (
+            await self.db.scalars(
+                select(AiChatMessage)
+                .where(AiChatMessage.session_id == session_id)
+                .order_by(AiChatMessage.id)
+            )
+        ).all()
+        return list(rows)
+
     async def count_messages(self, session_id: int) -> int:
         return (
             await self.db.execute(
@@ -73,20 +84,6 @@ class ChatRepository:
                 .where(AiChatMessage.session_id == session_id)
             )
         ).scalar_one()
-
-    async def early_user_questions(self, session_id: int, limit: int = 3) -> list[str]:
-        """最早的几条用户提问：用来生成"此前讨论过…"的一句话摘要。
-
-        不取更早的完整问答：注入越早的历史越容易把上一轮的结论带进本轮，
-        而摘要只需要告诉模型"这个话题聊过"，细节仍以本轮检索为准。
-        """
-        rows = await self.db.scalars(
-            select(AiChatMessage.content)
-            .where(AiChatMessage.session_id == session_id, AiChatMessage.role == "user")
-            .order_by(AiChatMessage.id)
-            .limit(limit)
-        )
-        return [r for r in rows.all() if r]
 
     async def list_messages(
         self, session_id: int, *, offset: int, limit: int
