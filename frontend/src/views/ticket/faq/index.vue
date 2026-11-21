@@ -461,8 +461,11 @@ onMounted(async () => {
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="proposer_name" label="起草人" width="100">
-              <template #default="{ row }">{{ row.proposer_name ?? '—' }}</template>
+            <el-table-column label="起草人" width="100">
+              <template #default="{ row }">
+                <el-tag v-if="row.proposer_id == null" type="info" size="small">系统自动</el-tag>
+                <span v-else>{{ row.proposer_name ?? '—' }}</span>
+              </template>
             </el-table-column>
             <el-table-column label="来源" width="120">
               <template #default="{ row }">
@@ -564,7 +567,10 @@ onMounted(async () => {
         class="tip"
       />
       <div v-if="current" class="origin-block">
-        <div class="origin-title">候选原文（起草人 {{ current.proposer_name ?? '—' }}）</div>
+        <div class="origin-title">
+          候选原文（起草人
+          {{ current.proposer_id == null ? '系统自动（工单闭环）' : (current.proposer_name ?? '—') }}）
+        </div>
         <div class="origin-body">{{ current.content }}</div>
       </div>
       <el-form label-width="90px">
@@ -602,7 +608,7 @@ onMounted(async () => {
       </div>
       <el-form label-width="80px">
         <el-form-item label="驳回原因" required>
-          <el-input v-model="rejectRemark" type="textarea" :rows="3" maxlength="500" placeholder="写清为什么不能沉淀，便于起草人修订" />
+          <el-input v-model="rejectRemark" type="textarea" :rows="3" maxlength="500" placeholder="写清为什么不能沉淀，便于留痕追溯" />
         </el-form-item>
       </el-form>
       <template #footer>
