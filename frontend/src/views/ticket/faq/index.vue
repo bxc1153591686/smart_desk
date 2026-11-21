@@ -628,6 +628,7 @@ onMounted(async () => {
       v-model="compareVisible"
       :title="diff ? `${diff.doc_key} · v${diff.base_version} → v${diff.target_version}` : '版本对比'"
       width="760px"
+      draggable
     >
       <el-skeleton v-if="compareLoading" :rows="8" animated />
       <template v-else-if="diff">
