@@ -17,7 +17,7 @@ import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 
 const userStore = useUserStore()
-const canManage = userStore.isAdmin
+const canManage = userStore.hasPerm('faq:manage')
 
 const STATUS_LABEL: Record<string, string> = {
   pending: '待复核',

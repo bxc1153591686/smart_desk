@@ -22,7 +22,7 @@
 | POST | /api/v1/tickets/{id}/effectiveness | 二线有效性回填【人工确认点】 |
 | CRUD | /api/v1/faq/candidates, /faq/versions | 候选管理与版本对比 |
 | POST | /api/v1/faq/candidates/{id}/confirm | 候选复核生效【人工确认点】 |
-| CRUD | /api/v1/faq/entries | 管理员手工增删改 FAQ（直接生效/生成新版本/下架，需 faq:manage） |
+| CRUD | /api/v1/faq/entries | 管理员/主管手工增删改 FAQ（直接生效/生成新版本/下架，需 faq:manage） |
 | POST | /api/v1/tickets/import/check, /api/v1/kb/documents/check-names | 上传前查重（只查不写） |
 | POST | /api/v1/kb/documents | 上传文档（触发分块入库） |
 | GET | /api/v1/kb/documents/{id}/chunks | 分块预览 |

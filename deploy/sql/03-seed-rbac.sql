@@ -47,7 +47,7 @@ VALUES
     ('ticket:confirm', 'ticket', 'confirm', '验收确认本人工单（报单人）', 0),
     ('faq:propose',    'faq',    'propose', 'FAQ 候选提交',   0),
     ('faq:confirm',    'faq',    'confirm', 'FAQ 复核生效',   0),
-    ('faq:manage',     'faq',    'manage',  'FAQ 手工增删改（仅管理员）', 0),
+    ('faq:manage',     'faq',    'manage',  'FAQ 手工增删改（管理员/主管）', 0),
     ('kb:chat',        'kb',     'chat',    '知识问答',       0),
     ('kb:manage',      'kb',     'manage',  '知识库管理',     0),
     ('eval:run',       'eval',   'run',     '问答评估运行',   0),
@@ -76,7 +76,7 @@ INSERT INTO sys_role_permission (role_id, permission_id)
 SELECT r.id, p.id FROM sys_role r JOIN sys_permission p
 WHERE r.code = 'supervisor' AND p.code IN (
     'ticket:view', 'ticket:query', 'ticket:assign', 'ticket:review',
-    'faq:propose', 'faq:confirm', 'kb:chat', 'kb:manage',
+    'faq:propose', 'faq:confirm', 'faq:manage', 'kb:chat', 'kb:manage',
     'eval:run', 'agent:run', 'agent:manage', 'model:manage', 'system:log'
 );
 

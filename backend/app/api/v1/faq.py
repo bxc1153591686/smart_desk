@@ -1,8 +1,9 @@
 """FAQ 接口：候选起草/复核生效 + 版本库与对比。
 
-权限两条（对应种子矩阵）：
+权限三条（对应种子矩阵）：
 - faq:propose → 起草候选（一线/二线/主管）；Agent 整理的草稿落库也走这里
 - faq:confirm → 复核生效/驳回（主管/admin，服务方质量把关人；二线只有起草权）
+- faq:manage → 常见问题库手工增删改（主管/admin）；主管复核时可顺手修正生效条目
 「自己提的候选自己批」在 Service 层还有第二道校验（proposer != reviewer）：
 矩阵只是第一道，不能把红线全押在种子数据上。
 """
@@ -119,14 +120,14 @@ async def list_entries(
     )
 
 
-@router.post("/entries", summary="管理员手工新增 FAQ（直接生效，不走复核）")
+@router.post("/entries", summary="管理员/主管手工新增 FAQ（直接生效，不走复核）")
 async def create_entry(
     data: FaqEntryCreateIn, db: DbSession, user: CanManage, request: Request
 ) -> ApiResponse[FaqEntryOut]:
     return ApiResponse.ok(await FaqService(db).create_entry(data, user, client_ip(request)))
 
 
-@router.put("/entries/{doc_key}", summary="管理员编辑 FAQ（生成新版本）")
+@router.put("/entries/{doc_key}", summary="管理员/主管编辑 FAQ（生成新版本）")
 async def update_entry(
     doc_key: str,
     data: FaqEntryUpdateIn,
@@ -139,7 +140,7 @@ async def update_entry(
     )
 
 
-@router.delete("/entries/{doc_key}", summary="管理员下架 FAQ（软删全部版本）")
+@router.delete("/entries/{doc_key}", summary="管理员/主管下架 FAQ（软删全部版本）")
 async def offline_entry(
     doc_key: str, db: DbSession, user: CanManage, request: Request
 ) -> ApiResponse[int]:
