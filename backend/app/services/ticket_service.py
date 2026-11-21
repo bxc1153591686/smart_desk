@@ -900,6 +900,15 @@ class TicketService:
         )
 
         await self.db.commit()
+
+        # 有效闭环 → FAQ 候选自动进池（同步落原始版 + 后台 Agent 精修）。
+        # 这是附加链路：on_ticket_closed 内部已吞掉所有异常，绝不因 FAQ 沉淀失败
+        # 而让报单人的验收请求失败；关单结果在上方已 commit 落定。
+        if data.effective:
+            from app.services import faq_auto
+
+            await faq_auto.on_ticket_closed(self.db, ticket, effective=True)
+
         return self._to_out(ticket, await self._group_map(), await self._names([ticket]))
 
     # ------------------------------------------------------------------ 同源批次

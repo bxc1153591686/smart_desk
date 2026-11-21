@@ -275,6 +275,54 @@ class FaqService:
         await self.db.refresh(candidate)
         return await self._candidate_out(candidate)
 
+    # ------------------------------------------------------------------ 闭环自动沉淀
+    async def auto_from_closed_ticket(
+        self, ticket_no: str, title: str, content: str, source_event_ids: list[int]
+    ) -> int | None:
+        """工单验收有效关单后，同步落一条"原始记录版"候选，保证闭环即进池。
+
+        纯 DB 写、零 LLM 调用——关单主流程不能被模型拖慢或拖垮。标题精确匹配判重：
+        一张工单（标题）无论验收多少次，只会自动生成一条候选；主管/manual 已存在的
+        同名候选也跳过。真正的内容整理交给后台 FAQ Agent 的 refine_auto_draft() 完成。
+
+        返回新候选 id（供后台精修定位）；已存在或失败返回 None。
+        """
+        title = title.strip()
+        if not title:
+            return None
+        existing, _ = await self.repo.list_candidates(offset=0, limit=1, status=None, keyword=title)
+        # keyword 是模糊匹配，必须再精确比对一次，避免"打印机卡纸"命中"3 楼打印机卡纸"
+        if any(c.title == title for c in existing):
+            return None
+
+        candidate = BizFaqCandidate(
+            title=title,
+            content=content,
+            source_event_ids=source_event_ids,
+            status="pending",
+            proposer_id=None,  # Agent/系统起草；自审红线（proposer != reviewer）天然不触发
+        )
+        self.repo.add(candidate)
+        await self.db.commit()
+        await self.db.refresh(candidate)
+        return candidate.id
+
+    async def refine_auto_draft(self, candidate_id: int, title: str, content: str) -> bool:
+        """后台 FAQ Agent 精修：把"原始记录版"更新为四段草稿。
+
+        只在候选仍为 pending、且来源为系统（proposer_id=None）时更新——
+        主管已复核的候选绝不被后台任务回改。失败由调用方吞掉，不影响关单。
+        """
+        candidate = await self.repo.get_candidate(candidate_id)
+        if candidate is None or candidate.is_deleted == 1 or candidate.status != "pending":
+            return False
+        if candidate.proposer_id is not None:
+            return False
+        candidate.title = title.strip()[:200] or candidate.title
+        candidate.content = content
+        await self.db.commit()
+        return True
+
     # ------------------------------------------------------------------ 复核生效
     async def confirm(
         self, candidate_id: int, data: FaqConfirmIn, user: CurrentUser, ip: str | None

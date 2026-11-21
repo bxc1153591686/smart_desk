@@ -448,7 +448,7 @@ onMounted(async () => {
             type="warning"
             :closable="false"
             show-icon
-            title="工单验收闭环后由服务方起草候选，经主管复核才生效：生效即生成不可变版本快照，版本号只增不减；起草人不能复核自己的候选。"
+            title="工单有效闭环后自动生成候选、AI 整理成标准四段，主管复核才生效：生效即生成不可变版本快照，版本号只增不减；不需要沉淀的候选可驳回并留意见。"
             class="tip"
           />
 
@@ -464,16 +464,20 @@ onMounted(async () => {
             <el-table-column prop="proposer_name" label="起草人" width="100">
               <template #default="{ row }">{{ row.proposer_name ?? '—' }}</template>
             </el-table-column>
-            <el-table-column label="来源事件" width="100">
+            <el-table-column label="来源" width="120">
               <template #default="{ row }">
                 <el-tooltip
                   v-if="row.source_event_ids?.length"
-                  :content="`来源工单事件 ID：${row.source_event_ids.join('、')}`"
+                  :content="`${row.proposer_id == null ? '工单闭环自动生成，AI 整理；来源事件 ID：' : '来源事件 ID：'}${row.source_event_ids.join('、')}`"
                   placement="top"
                 >
-                  <span class="source-link">{{ row.source_event_ids.length }} 条</span>
+                  <span class="source-link">
+                    {{ row.proposer_id == null ? '工单闭环 · ' : '' }}{{ row.source_event_ids.length }} 条
+                  </span>
                 </el-tooltip>
-                <span v-else class="muted">人工填报</span>
+                <span v-else class="muted">
+                  {{ row.proposer_id == null ? '系统生成' : '人工填报' }}
+                </span>
               </template>
             </el-table-column>
             <el-table-column label="起草时间" width="150">
