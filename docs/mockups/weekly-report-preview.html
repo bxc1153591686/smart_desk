@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>运营周报 · 页面预览</title>
+<style>
+  :root {
+    --primary: #409eff;
+    --primary-deep: #2b7cd3;
+    --success: #67c23a;
+    --warning: #e6a23c;
+    --danger: #f56c6c;
+    --text: #303133;
+    --text-2: #606266;
+    --text-3: #909399;
+    --border: #e4e7ed;
+    --border-2: #ebeef5;
+    --bg: #f5f7fa;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: var(--text);
+    background: var(--bg);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { display: flex; min-height: 100vh; }
+
+  /* ---------------- 侧边菜单 ---------------- */
+  .sidebar {
+    width: 212px;
+    flex: 0 0 212px;
+    background: #fff;
+    border-right: 1px solid var(--border);
+    padding: 0 0 24px;
+  }
+  .brand {
+    height: 56px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 18px;
+    border-bottom: 1px solid var(--border-2);
+    font-weight: 600;
+    font-size: 15px;
+    letter-spacing: .5px;
+  }
+  .brand .logo {
+    width: 24px; height: 24px; border-radius: 6px;
+    background: linear-gradient(135deg, #409eff, #2b7cd3);
+    color: #fff; font-size: 12px; display: flex;
+    align-items: center; justify-content: center;
+  }
+  .menu { padding: 10px 8px; }
+  .menu-group {
+    color: var(--text-3); font-size: 12px;
+    padding: 12px 10px 6px; letter-spacing: .5px;
+  }
+  .menu-item {
+    display: flex; align-items: center; gap: 9px;
+    padding: 9px 10px; border-radius: 6px;
+    color: var(--text-2); cursor: pointer;
+    position: relative; user-select: none;
+  }
+  .menu-item:hover { background: #f5f7fa; }
+  .menu-item.active {
+    background: #ecf5ff; color: var(--primary); font-weight: 500;
+  }
+  .menu-item.active::before {
+    content: ''; position: absolute; left: -8px; top: 8px; bottom: 8px;
+    width: 3px; border-radius: 0 3px 3px 0; background: var(--primary);
+  }
+  .menu-item svg { width: 15px; height: 15px; flex: 0 0 15px; opacity: .85; }
+  .menu-item .tag {
+    margin-left: auto; font-size: 11px; color: var(--text-3);
+    border: 1px solid var(--border); border-radius: 9px; padding: 0 6px; line-height: 16px;
+  }
+  .menu-item.active .tag { border-color: #b9dcff; color: var(--primary); }
+
+  /* ---------------- 主区 ---------------- */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: 56px; background: #fff; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 22px;
+  }
+  .crumb { color: var(--text-3); font-size: 13px; }
+  .crumb b { color: var(--text); font-weight: 500; }
+  .user { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-2); }
+  .avatar {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: #ecf5ff; color: var(--primary);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 600;
+  }
+  .role-tag {
+    font-size: 12px; color: var(--text-3);
+    border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px;
+  }
+
+  .page { padding: 20px 22px 40px; max-width: 1360px; }
+
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .page-head h1 { font-size: 20px; margin: 0 0 6px; font-weight: 600; }
+  .page-head .sub { margin: 0; color: var(--text-3); font-size: 13px; }
+  .page-head .sub i { font-style: normal; color: var(--text-2); }
+  .actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+  .select-wrap { position: relative; }
+  select {
+    appearance: none; -webkit-appearance: none;
+    height: 32px; padding: 0 28px 0 11px;
+    border: 1px solid #dcdfe6; border-radius: 6px; background: #fff;
+    color: var(--text-2); font-size: 13px; cursor: pointer; outline: none;
+  }
+  select:focus { border-color: var(--primary); }
+  .select-wrap::after {
+    content: ''; position: absolute; right: 11px; top: 13px;
+    width: 6px; height: 6px; border-right: 1.4px solid #a8abb2; border-bottom: 1.4px solid #a8abb2;
+    transform: rotate(45deg); pointer-events: none;
+  }
+  .btn {
+    height: 32px; padding: 0 14px; border-radius: 6px; font-size: 13px;
+    border: 1px solid #dcdfe6; background: #fff; color: var(--text-2);
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { color: var(--primary); border-color: #c6e2ff; background: #ecf5ff; }
+  .btn.primary {
+    background: var(--primary); border-color: var(--primary); color: #fff;
+  }
+  .btn.primary:hover { background: var(--primary-deep); border-color: var(--primary-deep); color: #fff; }
+  .btn svg { width: 14px; height: 14px; }
+
+  .hint {
+    margin-top: 14px; background: #fdf6ec; border: 1px solid #faecd8;
+    color: #b88230; border-radius: 6px; padding: 8px 12px; font-size: 13px;
+    display: none;
+  }
+  .hint.show { display: block; }
+
+  /* ---------------- 指标卡 ---------------- */
+  .metrics {
+    margin-top: 16px;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+  }
+  .metric {
+    background: #fff; border: 1px solid var(--border-2); border-radius: var(--radius);
+    padding: 14px 16px;
+  }
+  .metric .label { color: var(--text-3); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .metric .value { font-size: 26px; font-weight: 600; line-height: 1.25; margin-top: 6px; letter-spacing: -.3px; }
+  .metric .value small { font-size: 13px; font-weight: 400; color: var(--text-3); margin-left: 3px; }
+  .metric .foot { font-size: 12px; color: var(--text-3); margin-top: 4px; }
+  .up { color: var(--success); }
+  .down { color: var(--danger); }
+
+  .strip {
+    margin-top: 12px; background: #fff; border: 1px solid var(--border-2);
+    border-radius: var(--radius); display: grid; grid-template-columns: repeat(4, 1fr);
+  }
+  .strip > div { padding: 12px 16px; border-right: 1px solid var(--border-2); }
+  .strip > div:last-child { border-right: 0; }
+  .strip .k { font-size: 12px; color: var(--text-3); }
+  .strip .v { font-size: 17px; font-weight: 600; margin-top: 2px; }
+  .strip .v em { font-style: normal; font-size: 12px; color: var(--text-3); font-weight: 400; margin-left: 4px; }
+  .caliber {
+    font-size: 11px; color: var(--text-3); background: #f4f4f5;
+    border-radius: 3px; padding: 1px 5px; margin-left: 6px; vertical-align: 1px;
+  }
+
+  /* ---------------- 两栏 ---------------- */
+  .grid { margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+  .card { background: #fff; border: 1px solid var(--border-2); border-radius: var(--radius); }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 20px; border-bottom: 1px solid var(--border-2);
+  }
+  .card-head h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  .badge {
+    font-size: 12px; border-radius: 10px; padding: 1px 9px; line-height: 18px;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .badge.ok { color: #529b2e; background: #f0f9eb; border-color: #e1f3d8; }
+  .badge.warn { color: #b88230; background: #fdf6ec; border-color: #faecd8; }
+  .badge.gray { color: #909399; background: #f4f4f5; border-color: #e9e9eb; }
+
+  .report { padding-bottom: 8px; }
+  .report-body { padding: 6px 24px 18px; }
+  .report-body h3 {
+    font-size: 15px; margin: 22px 0 8px; font-weight: 600;
+    padding-left: 9px; border-left: 3px solid var(--primary); line-height: 1.3;
+  }
+  .report-body h3:first-child { margin-top: 16px; }
+  .report-body p { margin: 0 0 10px; color: var(--text-2); }
+  .report-body p b { color: var(--text); font-weight: 600; }
+  .report-body ol { margin: 0 0 10px; padding-left: 20px; color: var(--text-2); }
+  .report-body li { margin-bottom: 6px; }
+
+  table.detail { width: 100%; border-collapse: collapse; margin: 4px 0 14px; font-size: 13px; }
+  table.detail th, table.detail td {
+    border: 1px solid var(--border-2); padding: 7px 10px; text-align: left;
+  }
+  table.detail th { background: #fafafa; color: var(--text-2); font-weight: 500; }
+  table.detail td.num { font-variant-numeric: tabular-nums; }
+  .arrow { color: var(--text-3); padding: 0 4px; }
+
+  .caliber-note {
+    margin: 16px 24px 10px; padding: 10px 12px; background: #f8f9fb;
+    border-radius: 6px; color: var(--text-3); font-size: 12px; line-height: 1.7;
+  }
+  .caliber-note b { color: var(--text-2); font-weight: 500; }
+
+  /* ---------------- 历史 ---------------- */
+  .history { overflow: hidden; }
+  .hist-list { padding: 6px 8px 10px; }
+  .hist-item {
+    padding: 10px 12px; border-radius: 6px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .hist-item:hover { background: #f5f7fa; }
+  .hist-item.current { background: #ecf5ff; }
+  .hist-item .range { font-size: 13px; color: var(--text); }
+  .hist-item.current .range { color: var(--primary); font-weight: 500; }
+  .hist-item .meta { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+
+  /* ---------------- 生成中 ---------------- */
+  .overlay {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, .35);
+    display: none; align-items: center; justify-content: center; z-index: 20;
+  }
+  .overlay.show { display: flex; }
+  .gen-card {
+    width: 400px; background: #fff; border-radius: 10px; padding: 22px 24px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
+  }
+  .gen-card h3 { margin: 0 0 4px; font-size: 16px; }
+  .gen-card .gsub { color: var(--text-3); font-size: 13px; margin-bottom: 16px; }
+  .gen-step {
+    display: flex; align-items: center; gap: 9px; padding: 6px 0;
+    color: var(--text-3); font-size: 13px; transition: color .2s;
+  }
+  .gen-step .dot {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 1.5px solid #dcdfe6; display: flex; align-items: center; justify-content: center;
+    font-size: 10px; color: #fff; flex: 0 0 16px;
+  }
+  .gen-step.run { color: var(--primary); }
+  .gen-step.run .dot { border-color: var(--primary); }
+  .gen-step.run .dot::after {
+    content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--primary);
+    animation: pulse 1s infinite ease-in-out;
+  }
+  .gen-step.done { color: var(--text-2); }
+  .gen-step.done .dot { background: var(--success); border-color: var(--success); }
+  .gen-step.done .dot::after { content: '✓'; }
+  @keyframes pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+
+  .toast {
+    position: fixed; top: 22px; left: 50%; transform: translate(-50%, -10px);
+    background: #f0f9eb; border: 1px solid #e1f3d8; color: #529b2e;
+    padding: 8px 16px; border-radius: 6px; font-size: 13px;
+    opacity: 0; transition: all .25s; z-index: 30; pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 1180px) {
+    .grid { grid-template-columns: 1fr; }
+    .metrics { grid-template-columns: repeat(2, 1fr); }
+    .strip { grid-template-columns: repeat(2, 1fr); }
+    .strip > div:nth-child(2) { border-right: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 侧边菜单：与项目实际菜单一致 -->
+  <aside class="sidebar">
+    <div class="brand"><span class="logo">智</span>智枢 SmartDesk</div>
+    <nav class="menu">
+      <div class="menu-group">概览</div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 12l4-3"/></svg>
+        工作台
+      </div>
+
+      <div class="menu-group">业务</div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h6"/></svg>
+        报修验收台
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 12h7m-3-3l3 3-3 3"/></svg>
+        工单分派台
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></svg>
+        专家工作台
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a8 8 0 1 1-3.2-6.4"/><path d="M9.5 9.8a2.6 2.6 0 0 1 4.6 1.7c0 1.7-2.1 2-2.1 3.4"/><circle cx="12" cy="17.6" r=".9" fill="currentColor" stroke="none"/></svg>
+        常见问题库
+      </div>
+      <div class="menu-item active">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>
+        运营周报
+      </div>
+
+      <div class="menu-group">知识问答</div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 12a7 7 0 0 1-7 7H8l-4 3v-9a7 7 0 0 1 7-7h2a7 7 0 0 1 7 6z"/></svg>
+        知识问答
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 7h7"/></svg>
+        知识库管理
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        问答评估
+      </div>
+
+      <div class="menu-group">智能体平台</div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
+        模型服务
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.4 7.3l2.4 8.2M15.6 7.3l-2.4 8.2"/></svg>
+        智能体编排
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+        运行台
+      </div>
+
+      <div class="menu-group">系统管理</div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
+        用户管理
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+        角色权限
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>
+        数据字典
+      </div>
+      <div class="menu-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+        操作日志
+      </div>
+    </nav>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="crumb">业务 <span style="margin:0 6px;color:#dcdfe6">/</span> <b>运营周报</b></div>
+      <div class="user">
+        <span>陈志远</span>
+        <span class="role-tag">服务台主管</span>
+        <span class="avatar">陈</span>
+      </div>
+    </header>
+
+    <div class="page">
+      <div class="page-head">
+        <div>
+          <h1>运营周报</h1>
+          <p class="sub">
+            <span id="rangeText">近 7 天 · 2026-11-15 ~ 2026-11-21</span>
+            <span style="margin:0 8px;color:#dcdfe6">|</span>
+            生成于 <i id="genAt">11-21 09:12</i>
+            <span style="margin:0 8px;color:#dcdfe6">|</span>
+            模型 deepseek-chat · 耗时 23.4 秒
+          </p>
+        </div>
+        <div class="actions">
+          <div class="select-wrap">
+            <select id="windowSel">
+              <option value="7">近 7 天</option>
+              <option value="30">近 30 天</option>
+            </select>
+          </div>
+          <button class="btn primary" id="genBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L4.5 13.5H11l-1 8.5L19.5 10H13z"/></svg>
+            生成周报
+          </button>
+          <button class="btn">复制</button>
+          <button class="btn">下载 .md</button>
+        </div>
+      </div>
+
+      <div class="hint" id="hint">
+        已切换为<b>近 30 天</b>口径，当前展示的仍是上次生成的「近 7 天」报告。点击「生成周报」按新窗口重新生成。
+      </div>
+
+      <!-- 四个主指标 -->
+      <div class="metrics">
+        <div class="metric">
+          <div class="label">本周新增</div>
+          <div class="value">38<small>张</small></div>
+          <div class="foot"><span class="up">↑ 6 张</span> 较上周</div>
+        </div>
+        <div class="metric">
+          <div class="label">本周闭环</div>
+          <div class="value">31<small>张</small></div>
+          <div class="foot"><span class="up">↑ 5 张</span> 较上周</div>
+        </div>
+        <div class="metric">
+          <div class="label">闭环率</div>
+          <div class="value">81.6<small>%</small></div>
+          <div class="foot"><span class="up">↑ 5.2pt</span> 较上周</div>
+        </div>
+        <div class="metric">
+          <div class="label">平均处理时长</div>
+          <div class="value">4.2<small>小时</small></div>
+          <div class="foot">中位 2.8 小时 · <span class="down">↑ 0.3h</span></div>
+        </div>
+      </div>
+
+      <!-- 数据底稿条 -->
+      <div class="strip">
+        <div>
+          <div class="k">待验收存量<span class="caliber">截至今日</span></div>
+          <div class="v">7<em>张 · 2 张超 48h</em></div>
+        </div>
+        <div>
+          <div class="k">权限类占比<span class="caliber">窗口内</span></div>
+          <div class="v">9<em>张 · 23.7%</em></div>
+        </div>
+        <div>
+          <div class="k">疑似错分线索<span class="caliber">规则判定</span></div>
+          <div class="v">3<em>张 · 7.9%</em></div>
+        </div>
+        <div>
+          <div class="k">FAQ 回流<span class="caliber">窗口内</span></div>
+          <div class="v">11<em>条候选 · 8 条生效</em></div>
+        </div>
+      </div>
+
+      <div class="grid">
+        <!-- 报告正文 -->
+        <section class="card report">
+          <div class="card-head">
+            <h2>报告正文</h2>
+            <span class="badge ok">自检通过 · 数字可溯源</span>
+          </div>
+          <div class="report-body">
+            <h3>一、本周概况</h3>
+            <p>
+              近 7 天新增工单 <b>38 张</b>，闭环 <b>31 张</b>，闭环率 <b>81.6%</b>，比上周上升 5.2 个百分点。
+              平均处理时长 <b>4.2 小时</b>，中位 2.8 小时，说明少量长尾单拉高了均值：
+              最长的一张「财务共享盘映射丢失」用了 31 小时，跨越两次转派。
+            </p>
+            <p>
+              当前仍有 <b>7 张</b>待报单人验收，其中 <b>2 张</b>提交超过 48 小时未确认，
+              集中在三楼行政与仓储两个部门，建议周一上午定向催办。
+            </p>
+
+            <h3>二、分派结构</h3>
+            <p>
+              按窗口内新增工单统计：桌面 13 张（34.2%）、网络 9 张（23.7%）、账号权限 9 张（23.7%）、
+              应用 5 张（13.2%）、硬件 2 张（5.3%）。
+            </p>
+            <p>
+              权限类 <b>9 张</b>全部按红线锁定「账号权限」组并转二线，<b>0 张</b>被一线改派；
+              这说明锁组规则在一线侧确实生效，没有出现绕过。
+            </p>
+
+            <h3>三、问题归因</h3>
+            <p>
+              规则重算与实际分组不一致的有 <b>3 张</b>（占 7.9%），逐条如下：
+            </p>
+            <table class="detail">
+              <thead>
+                <tr>
+                  <th style="width:52%">工单标题（节选）</th>
+                  <th>推荐组 <span class="arrow">→</span> 实派组</th>
+                  <th style="width:22%">共同关键词</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>四楼会议室连不上内网</td>
+                  <td>网络 <span class="arrow">→</span> 桌面</td>
+                  <td>连不上</td>
+                </tr>
+                <tr>
+                  <td>打印机连不上，重启也不行</td>
+                  <td>网络 <span class="arrow">→</span> 桌面</td>
+                  <td>连不上</td>
+                </tr>
+                <tr>
+                  <td>OA 一直提示登录失败</td>
+                  <td>应用 <span class="arrow">→</span> 账号权限</td>
+                  <td>登录失败</td>
+                </tr>
+              </tbody>
+            </table>
+            <p>
+              三张单的共同特征是标题里只有「连不上」「登录失败」这类现象词，没有交代对象。
+              它们被退回后平均多耗 <b>46 分钟</b>，是一周里最贵的三次往返。
+            </p>
+            <p>
+              FAQ 侧本周新增候选 <b>11 条</b>、生效 <b>8 条</b>；其中 3 条候选讲的是同一件事
+              （VPN 客户端重连），内容重合度高，建议合并后再复核。
+            </p>
+
+            <h3>四、下周建议</h3>
+            <ol>
+              <li>把「连不上」「登录失败」加入网络组与账号组的关键词表，并提高标题命中权重——这三张单都是标题太短导致的漏判。</li>
+              <li>待验收超 48 小时的 2 张，周一上午定向提醒报单人；超过 5 天未确认的，走管理员代验并留痕。</li>
+              <li>11 条候选里合并重复的 VPN 主题，复核后只保留 1 条，避免 FAQ 里出现三个说法不一致的版本。</li>
+            </ol>
+
+            <div class="caliber-note">
+              <b>口径说明：</b>
+              新增 / 闭环按创建时间与关闭时间落在窗口内统计；「疑似错分线索」是规则重算首选组与实际组不一致且置信度 ≥30 的单，
+              已排除尚未分派（<span style="font-family:ui-monospace,Consolas,monospace">unassigned</span>）的工单，
+              <b>仅供复盘参考，不等于真实错分率</b>。待验收存量为当前时点快照，不受时间窗影响。
+            </div>
+          </div>
+        </section>
+
+        <!-- 历史期次 -->
+        <aside class="card history">
+          <div class="card-head">
+            <h2>历史期次</h2>
+            <span class="badge gray">共 9 期</span>
+          </div>
+          <div class="hist-list">
+            <div class="hist-item current">
+              <div>
+                <div class="range">11-15 ~ 11-21</div>
+                <div class="meta">近 7 天 · 23.4 秒</div>
+              </div>
+              <span class="badge ok">已自检</span>
+            </div>
+            <div class="hist-item">
+              <div>
+                <div class="range">11-08 ~ 11-14</div>
+                <div class="meta">近 7 天 · 19.8 秒</div>
+              </div>
+              <span class="badge ok">已自检</span>
+            </div>
+            <div class="hist-item">
+              <div>
+                <div class="range">11-01 ~ 11-07</div>
+                <div class="meta">近 7 天 · 自检未通过</div>
+              </div>
+              <span class="badge warn">待复核</span>
+            </div>
+            <div class="hist-item">
+              <div>
+                <div class="range">10-25 ~ 10-31</div>
+                <div class="meta">近 7 天 · 21.2 秒</div>
+              </div>
+              <span class="badge ok">已自检</span>
+            </div>
+            <div class="hist-item">
+              <div>
+                <div class="range">10-18 ~ 10-24</div>
+                <div class="meta">近 7 天 · 20.6 秒</div>
+              </div>
+              <span class="badge ok">已自检</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- 生成中 -->
+<div class="overlay" id="overlay">
+  <div class="gen-card">
+    <h3>正在生成周报</h3>
+    <div class="gsub" id="genSub">近 7 天 · 五个固定节点依次执行，数字全部来自台账</div>
+    <div class="gen-step" id="s1"><span class="dot"></span>取数 · 新增 / 闭环 / 待验收 / 权限类</div>
+    <div class="gen-step" id="s2"><span class="dot"></span>归因统计 · 疑似错分线索与 FAQ 回流</div>
+    <div class="gen-step" id="s3"><span class="dot"></span>汇总 · 组装数据底稿</div>
+    <div class="gen-step" id="s4"><span class="dot"></span>撰写 · 按模板输出四段正文</div>
+    <div class="gen-step" id="s5"><span class="dot"></span>自检 · 核对每个数字是否可溯源</div>
+  </div>
+</div>
+
+<div class="toast" id="toast">周报已生成，已保存到历史期次</div>
+
+<script>
+  const genBtn = document.getElementById('genBtn');
+  const overlay = document.getElementById('overlay');
+  const toast = document.getElementById('toast');
+  const windowSel = document.getElementById('windowSel');
+  const hint = document.getElementById('hint');
+  const rangeText = document.getElementById('rangeText');
+  const genAt = document.getElementById('genAt');
+  const genSub = document.getElementById('genSub');
+
+  const steps = ['s1', 's2', 's3', 's4', 's5'].map(id => document.getElementById(id));
+  let running = false;
+
+  windowSel.addEventListener('change', () => {
+    hint.classList.toggle('show', windowSel.value === '30');
+  });
+
+  genBtn.addEventListener('click', () => {
+    if (running) return;
+    running = true;
+    const days = windowSel.value;
+    genSub.textContent = days === '30'
+      ? '近 30 天 · 五个固定节点依次执行，数字全部来自台账'
+      : '近 7 天 · 五个固定节点依次执行，数字全部来自台账';
+
+    steps.forEach(s => s.className = 'gen-step');
+    overlay.classList.add('show');
+
+    let i = 0;
+    const tick = () => {
+      if (i > 0) steps[i - 1].className = 'gen-step done';
+      if (i < steps.length) {
+        steps[i].className = 'gen-step run';
+        i += 1;
+        setTimeout(tick, 620);
+      } else {
+        setTimeout(() => {
+          overlay.classList.remove('show');
+          const now = new Date();
+          const pad = n => String(n).padStart(2, '0');
+          genAt.textContent = `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+          rangeText.textContent = days === '30'
+            ? '近 30 天 · 2026-10-23 ~ 2026-11-21'
+            : '近 7 天 · 2026-11-15 ~ 2026-11-21';
+          hint.classList.remove('show');
+          toast.textContent = days === '30' ? '已按近 30 天重新生成，可在历史期次里对比' : '周报已生成，已保存到历史期次';
+          toast.classList.add('show');
+          setTimeout(() => toast.classList.remove('show'), 2600);
+          running = false;
+        }, 500);
+      }
+    };
+    tick();
+  });
+</script>
+</body>
+</html>

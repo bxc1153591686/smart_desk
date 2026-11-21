@@ -54,6 +54,8 @@ VALUES
     ('agent:run',      'agent',  'run',     '智能体运行',     0),
     ('agent:manage',   'agent',  'manage',  '智能体编排',     0),
     ('model:manage',   'model',  'manage',  '模型服务管理',   0),
+    ('report:view',    'report', 'view',    '运营周报查看',   0),
+    ('report:generate','report', 'generate','运营周报生成',   0),
     ('system:user',    'system', 'user',    '用户管理',       0),
     ('system:role',    'system', 'role',    '角色权限',       0),
     ('system:dict',    'system', 'dict',    '数据字典',       0),
@@ -77,7 +79,8 @@ SELECT r.id, p.id FROM sys_role r JOIN sys_permission p
 WHERE r.code = 'supervisor' AND p.code IN (
     'ticket:view', 'ticket:query', 'ticket:assign', 'ticket:review',
     'faq:propose', 'faq:confirm', 'faq:manage', 'kb:chat', 'kb:manage',
-    'eval:run', 'agent:run', 'agent:manage', 'model:manage', 'system:log'
+    'eval:run', 'agent:run', 'agent:manage', 'model:manage', 'system:log',
+    'report:view', 'report:generate'
 );
 
 -- 一线调度：分派台 + 候选提交 + 问答；无复核权限（红线：不能自己提自己批）

@@ -33,6 +33,8 @@
 | POST | /api/v1/agents/{agent_id}/run | 运行智能体（Router 总入口 = /api/v1/agents/router/run） |
 | GET | /api/v1/agents/exec-records/{id} | 执行记录摘要（模型/耗时/工具次数/步骤数）+ `langsmith_run_id` 与 trace 跳转链接；决策步骤在 LangSmith 查看 |
 | CRUD | /api/v1/eval/cases；POST /eval/run | 评估用例管理；运行选中/全部启用用例 |
+| POST | /api/v1/reports?days=7 | 生成运营周报【异步】：立即返回 generating，后台跑周报智能体（需 report:generate） |
+| GET | /api/v1/reports/{id} | 周报详情（正文 + 数据底稿），生成中轮询这个接口（需 report:view） |
 | CRUD | /api/v1/models, POST /models/{id}/test | 模型服务管理与连通性测试 |
 | CRUD | /api/v1/system/roles, /roles/{id}/permissions | 角色权限矩阵（保存后需重新登录生效） |
 | GET | /api/v1/system/dicts, /system/logs, /system/logs/modules | 数据字典、操作日志、日志模块下拉（按库里实际 module 聚合，含条数） |

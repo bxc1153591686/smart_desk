@@ -5,7 +5,19 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import agents, auth, chat, eval, faq, kb, models, system, tickets, users
+from app.api.v1 import (
+    agents,
+    auth,
+    chat,
+    eval,
+    faq,
+    kb,
+    models,
+    reports,
+    system,
+    tickets,
+    users,
+)
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
@@ -18,3 +30,4 @@ api_router.include_router(chat.router)
 api_router.include_router(eval.router)
 api_router.include_router(models.router)
 api_router.include_router(agents.router)
+api_router.include_router(reports.router)

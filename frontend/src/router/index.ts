@@ -62,6 +62,15 @@ const routes: RouteRecordRaw[] = [
         },
       },
       {
+        path: 'report/weekly',
+        name: 'report-weekly',
+        component: () => import('@/views/report/weekly/index.vue'),
+        meta: {
+          title: '运营周报', icon: 'DataAnalysis', group: '业务', permission: 'report:view',
+          desc: '按近 7 / 30 天生成运营周报，指标可溯源、期次可对比',
+        },
+      },
+      {
         path: 'knowledge/chat',
         name: 'kb-chat',
         component: () => import('@/views/knowledge/chat/index.vue'),

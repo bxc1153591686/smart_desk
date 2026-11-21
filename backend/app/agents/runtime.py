@@ -67,6 +67,9 @@ class AgentRunResult:
     skill: str | None = None
     confidence: float | None = None
     drafts: list[dict[str, Any]] = field(default_factory=list)
+    # 周报这类"取数 + 撰写"的智能体要把底稿一并带出来：报告正文给主管看，
+    # 底稿给页面做指标卡与溯源——没有它，页面只能再算一遍，口径必然漂移。
+    findings: dict[str, Any] | None = None
     trace: AgentTrace | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,6 +89,7 @@ class AgentRunResult:
             "skill": self.skill,
             "confidence": self.confidence,
             "drafts": self.drafts,
+            "findings": self.findings,
             "spans": self.trace.skeleton() if self.trace else [],
             "langsmith_run_id": self.trace.run_id if self.trace else None,
             "tracing_online": self.trace.online if self.trace else False,
@@ -105,6 +109,17 @@ def _clean(text: str | None) -> str:
             break
         out = stripped
     return out.strip()
+
+
+# 括号里带下划线英文字段名的整段注释，例如"（pending_confirm = 0）"。
+# 周报是给主管看的，字段名对他没有意义；提示词已禁止，但模型不保证遵守。
+_FIELD_NOTE = re.compile(r"[（(][^（）()]*\b[a-z]{2,}(?:_[a-z0-9]+)+\b[^（）()]*[)）]")
+
+
+def _strip_field_names(text: str) -> str:
+    """删掉正文里夹带的 JSON 字段注释，只用于周报这类"写给人看"的产出。"""
+    cleaned = _FIELD_NOTE.sub("", text)
+    return cleaned.replace("（）", "").replace("()", "").strip()
 
 
 def _assistant_msg(reply: LlmToolReply) -> LlmMessage:
@@ -174,6 +189,7 @@ class AgentRuntime:
         model: str | None = None,
         prompt: str | None = None,
         history: list[LlmMessage] | None = None,
+        days: int | None = None,
     ) -> AgentRunResult:
         spec = get_agent(agent_id)
         if spec is None:
@@ -201,7 +217,10 @@ class AgentRuntime:
                 elif spec.arch == "router":
                     out = await self._router(question, system_prompt, model, history, trace, usage)
                 elif spec.arch == "langgraph":
-                    out = await self._langgraph(question, system_prompt, model, trace, usage)
+                    # 只有周报走这条路；days 是统计窗口（其余智能体传 None 也不会用到）
+                    out = await self._langgraph(
+                        question, system_prompt, model, trace, usage, days=days
+                    )
                 else:  # rag：走既有 pipeline，保证与问答页同一套阈值与引用解析
                     out = await self._rag(question, model, history, trace, usage)
         except BizException as exc:
@@ -223,6 +242,7 @@ class AgentRuntime:
         result.skill = out.get("skill")
         result.confidence = out.get("confidence")
         result.drafts = out.get("drafts", [])
+        result.findings = out.get("findings")
         result.cost_ms = int((time.perf_counter() - started) * 1000)
         result.model = usage.model or settings.llm_model
         result.provider = usage.provider or settings.llm_provider
@@ -501,9 +521,14 @@ class AgentRuntime:
         model: str | None,
         trace: AgentTrace,
         usage: _Usage,
+        days: int | None = None,
     ) -> dict[str, Any]:
-        """固定节点：取数 → 归因统计 → 汇总 → 撰写 → 自检。节点名即步骤名。"""
+        """固定节点：取数 → 归因统计 → 汇总 → 撰写 → 自检。节点名即步骤名。
+
+        `days` 是统计窗口。周报页支持近 7 / 30 天，运行台试跑不传则默认 7 天。
+        """
         from datetime import datetime, timedelta
+        from statistics import median
 
         from sqlalchemy import func, select
 
@@ -511,7 +536,9 @@ class AgentRuntime:
         from app.models.ticket import BizTicket
         from app.services import ticket_rules
 
-        days = 7
+        days = max(1, min(int(days or 7), 90))
+        now = datetime.now()
+        since = now - timedelta(days=days)
         with trace.span("取数", "node") as sp:
             with trace.span("tool:builtin_stats", "tool", detail="聚合查询") as tool_sp:
                 stats = await tool_box.call_tool(
@@ -524,7 +551,8 @@ class AgentRuntime:
                 tool_sp.detail = stats.error or "统计完成"
                 tool_sp.status = "ok" if stats.ok else "error"
             alive = (BizTicket.is_deleted == 0,)
-            since = datetime.now() - timedelta(days=days)
+            # 归因要拿"窗口内新建"的单做规则重算：按创建时间倒序取一批，
+            # 之前是裸 limit(200)，取到哪 200 条不确定，报告数字会跳。
             rows = (
                 await self.db.execute(
                     select(
@@ -534,19 +562,75 @@ class AgentRuntime:
                         BizTicket.status,
                     )
                     .where(*alive, BizTicket.create_at >= since)
-                    .limit(200)
+                    .order_by(BizTicket.create_at.desc())
+                    .limit(500)
                 )
             ).all()
-            sp.detail = f"工单 {len(rows)} 张，统计取数 {stats.ok}"
+            # 闭环量与处理时长按 closed_at 统计：窗口内关掉的单，可能是上周创建的
+            closed_rows = (
+                await self.db.execute(
+                    select(BizTicket.create_at, BizTicket.closed_at).where(
+                        *alive, BizTicket.closed_at >= since
+                    )
+                )
+            ).all()
+            # 结构必须是"窗口内新增"的结构，不能拿全量分布冒充本周结构
+            by_group_rows = (
+                await self.db.execute(
+                    select(BizTicket.group_code, func.count())
+                    .where(*alive, BizTicket.create_at >= since)
+                    .group_by(BizTicket.group_code)
+                )
+            ).all()
+            by_status_rows = (
+                await self.db.execute(
+                    select(BizTicket.status, func.count())
+                    .where(*alive, BizTicket.create_at >= since)
+                    .group_by(BizTicket.status)
+                )
+            ).all()
+            created = (
+                await self.db.execute(
+                    select(func.count())
+                    .select_from(BizTicket)
+                    .where(*alive, BizTicket.create_at >= since)
+                )
+            ).scalar_one()
+            sp.detail = (
+                f"窗口内新增 {len(rows)} 张（重算样本上限 500），"
+                f"窗口内闭环 {len(closed_rows)} 张，统计取数 {stats.ok}"
+            )
 
         with trace.span("归因统计", "node") as sp:
-            # 错分线索：规则判定的首位组与当前组不一致（规则是公开基线，口径可解释）
+            # 错分线索：规则判定的首选组与当前组不一致（规则是公开基线，口径可解释）。
+            # 必须排除"待定组"：建单时专业组本来就没定，规则推荐任何组都会"不相等"，
+            # 不排除的话，未分派的单越多，"疑似错分"就越虚高。
             misrouted: dict[str, int] = {}
-            for title, desc, group_code, _status in rows:
+            misrouted_detail: list[dict[str, Any]] = []
+            assigned = 0
+            for title, desc, group_code, status in rows:
+                if not group_code or group_code == ticket_rules.UNASSIGNED:
+                    continue
+                assigned += 1
                 rec = ticket_rules.recommend(title, desc)
                 if rec.group_code and rec.group_code != group_code and rec.confidence >= 30:
-                    key = f"{rec.group_code}→{group_code}"
+                    from_label = ticket_rules.GROUP_LABEL.get(rec.group_code, rec.group_code)
+                    to_label = ticket_rules.GROUP_LABEL.get(group_code, group_code)
+                    key = f"{from_label}→{to_label}"
                     misrouted[key] = misrouted.get(key, 0) + 1
+                    if len(misrouted_detail) < 10:
+                        # hits 在候选组上，不在 Recommendation 上：取首选组命中的词
+                        top = rec.candidates[0] if rec.candidates else None
+                        misrouted_detail.append(
+                            {
+                                "title": (title or "")[:40],
+                                "from_group": from_label,
+                                "to_group": to_label,
+                                "keywords": top.hits[:3] if top else [],
+                                "confidence": rec.confidence,
+                                "status": status,
+                            }
+                        )
             # 待报单员验收数（状态机里没有"待复核"，pending_confirm 才是待验收）
             pending_confirm = (
                 await self.db.execute(
@@ -559,7 +643,7 @@ class AgentRuntime:
                 await self.db.execute(
                     select(func.count())
                     .select_from(BizTicket)
-                    .where(*alive, BizTicket.is_permission == 1)
+                    .where(*alive, BizTicket.is_permission == 1, BizTicket.create_at >= since)
                 )
             ).scalar_one()
             # FAQ 回流（提示词第 3 条要求，findings 必须真给数，否则模型只能编）：
@@ -584,15 +668,56 @@ class AgentRuntime:
             )
 
         with trace.span("汇总", "node") as sp:
+            from app.services.ticket_service import STATUS_LABEL
+
+            # 处理时长只统计"窗口内关掉、且时间可倒推"的单；负值说明数据被改过，直接丢
+            durations = [
+                (closed - created_at).total_seconds() / 3600
+                for created_at, closed in closed_rows
+                if created_at and closed and closed >= created_at
+            ]
+            avg_hours = round(sum(durations) / len(durations), 1) if durations else 0.0
+            median_hours = round(float(median(durations)), 1) if durations else 0.0
+            max_hours = round(max(durations), 1) if durations else 0.0
+            closed_count = len(closed_rows)
+            close_rate = round(closed_count / created * 100, 1) if created else 0.0
+            misrouted_total = sum(misrouted.values())
+            # 分母是"窗口内已分派的单"，未分派的不进错分口径，否则数字没意义
+            misrouted_rate = round(misrouted_total / assigned * 100, 1) if assigned else 0.0
             findings = {
-                "stats": stats.data or {},
-                "misrouted": misrouted,
-                "pending_confirm": pending_confirm,
-                "permission": perm,
-                "faq": {"proposed": faq_proposed, "effective": faq_effective},
                 "window_days": days,
+                "period": {"start": since.date().isoformat(), "end": now.date().isoformat()},
+                "created": created,
+                "closed": closed_count,
+                "close_rate": close_rate,
+                "duration_hours": {
+                    "avg": avg_hours,
+                    "median": median_hours,
+                    "max": max_hours,
+                },
+                "pending_confirm": pending_confirm,
+                "permission": {
+                    "count": perm,
+                    "rate": round(perm / created * 100, 1) if created else 0.0,
+                },
+                "by_group": {
+                    ticket_rules.GROUP_LABEL.get(code or "", code or "未填"): count
+                    for code, count in by_group_rows
+                },
+                "by_status": {
+                    STATUS_LABEL.get(status, status): count for status, count in by_status_rows
+                },
+                "misrouted": misrouted,
+                "misrouted_detail": misrouted_detail,
+                "misrouted_total": misrouted_total,
+                "misrouted_rate": misrouted_rate,
+                "faq": {"proposed": faq_proposed, "effective": faq_effective},
+                "snapshot": {"total": (stats.data or {}).get("total")},
             }
-            sp.detail = "汇总完成"
+            sp.detail = (
+                f"新增 {created} 张，闭环 {closed_count} 张，"
+                f"疑似错分 {misrouted_total} 张（{misrouted_rate}%）"
+            )
 
         with trace.span("撰写", "node") as sp:
             reply = await self.llm.chat(
@@ -601,7 +726,7 @@ class AgentRuntime:
                     {
                         "role": "user",
                         "content": (
-                            f"问题：{question}\n\n本周数据（JSON，数字不得改动）：\n"
+                            f"问题：{question}\n\n统计窗口内数据（JSON，数字不得改动）：\n"
                             + json.dumps(findings, ensure_ascii=False)
                         ),
                     },
@@ -611,7 +736,7 @@ class AgentRuntime:
             )
             sp.detail = f"生成 {len(reply.content)} 字"
         usage.add(_as_tool_reply(reply))
-        draft = _clean(reply.content)
+        draft = _strip_field_names(_clean(reply.content))
 
         with trace.span("自检", "node") as sp:
             check = await self.llm.chat(
@@ -651,6 +776,7 @@ class AgentRuntime:
             "answer": draft,
             "status": "success" if note is None else "need_input",
             "note": note,
+            "findings": findings,
         }
 
     # ---------------------------------------------------------------- RAG

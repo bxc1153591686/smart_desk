@@ -52,6 +52,8 @@ class ErrorCode:
     MODEL_CALL_FAILED = 6003
     AGENT_NOT_FOUND = 6004
     AGENT_DISABLED = 6005
+    # 7xxx 运营周报
+    REPORT_NOT_FOUND = 7001
     # 9xxx 系统
     PARAM_INVALID = 9001
     INTERNAL_ERROR = 9999

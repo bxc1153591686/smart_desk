@@ -139,6 +139,7 @@ class AgentService:
             model=(data.model or (config.model if config else None)),
             prompt=(config.system_prompt if config else None),
             history=history,
+            days=data.days,
         )
 
         rec = AiExecRecord(
@@ -194,6 +195,7 @@ class AgentService:
             skill=result.skill,
             confidence=result.confidence,
             drafts=result.drafts,
+            findings=result.findings,
             spans=result.trace.skeleton() if result.trace else [],
             exec_id=rec.id,
             langsmith_run_id=rec.langsmith_run_id,

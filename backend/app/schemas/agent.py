@@ -100,6 +100,12 @@ class AgentRunIn(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     model: str | None = Field(default=None, max_length=64)
     session_id: int | None = Field(default=None, description="带会话则注入该会话最近几轮")
+    days: int | None = Field(
+        default=None,
+        ge=1,
+        le=90,
+        description="统计窗口（仅周报分析使用）；留空按 7 天",
+    )
 
 
 class AgentDraftOut(BaseModel):
@@ -127,6 +133,9 @@ class AgentRunOut(BaseModel):
     skill: str | None = None
     confidence: float | None = None
     drafts: list[dict[str, Any]] = []
+    findings: dict[str, Any] | None = Field(
+        default=None, description="数据底稿（周报分析返回指标明细，其余智能体为空）"
+    )
     spans: list[dict[str, Any]] = []
     exec_id: int | None = None
     langsmith_run_id: str | None = None
