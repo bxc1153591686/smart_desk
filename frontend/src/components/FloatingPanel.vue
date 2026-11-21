@@ -72,14 +72,19 @@ watch(
   { immediate: true },
 )
 
-function onMouseMove(e: MouseEvent): void {
+// 浮窗至少保留一截在视口内；上边可以移出视口，靠底部把手拖回来
+const MIN_VISIBLE = 60
+
+function onPointerMove(e: PointerEvent): void {
   if (!mode) return
   const dx = e.clientX - startX
   const dy = e.clientY - startY
   if (mode === 'move') {
-    // 标题栏必须留在视口内，否则拖上去就再也抓不回来了（上一条反馈的问题）
-    pos.x = Math.min(Math.max(startLeft + dx, -(size.w - 120)), window.innerWidth - 120)
-    pos.y = Math.min(Math.max(startTop + dy, 0), window.innerHeight - 48)
+    pos.x = Math.min(Math.max(startLeft + dx, -(size.w - MIN_VISIBLE)), window.innerWidth - MIN_VISIBLE)
+    pos.y = Math.min(
+      Math.max(startTop + dy, -(size.h - MIN_VISIBLE)),
+      window.innerHeight - MIN_VISIBLE,
+    )
   } else {
     // 八方向缩放：边只动一个维度，角同时动两个；对边固定
     if (edge.includes('e')) size.w = Math.max(minW(), Math.min(startW + dx, window.innerWidth * 2))
@@ -94,22 +99,28 @@ function onMouseMove(e: MouseEvent): void {
       pos.y = startTop + (startH - h)
       size.h = h
     }
-    // 缩放也不让标题栏跑出视口
-    pos.x = Math.min(Math.max(pos.x, -(size.w - 120)), window.innerWidth - 120)
-    pos.y = Math.min(Math.max(pos.y, 0), window.innerHeight - 48)
+    // 缩放后同样保证浮窗至少有一截可见
+    pos.x = Math.min(Math.max(pos.x, -(size.w - MIN_VISIBLE)), window.innerWidth - MIN_VISIBLE)
+    pos.y = Math.min(
+      Math.max(pos.y, -(size.h - MIN_VISIBLE)),
+      window.innerHeight - MIN_VISIBLE,
+    )
   }
 }
 
 function stop(): void {
   mode = null
-  window.removeEventListener('mousemove', onMouseMove)
-  window.removeEventListener('mouseup', stop)
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', stop)
+  window.removeEventListener('pointercancel', stop)
 }
 
-function begin(next: Exclude<DragMode, null>, e: MouseEvent, which: Edge = 'se'): void {
+function begin(next: Exclude<DragMode, null>, e: PointerEvent, which: Edge = 'se'): void {
   if (maximized.value || minimized.value) return
   e.preventDefault()
   stop()
+  // 指针捕获：鼠标拖出浏览器视口（如顶到地址栏）后仍能继续跟手，不会卡住
+  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
   mode = next
   edge = which
   startX = e.clientX
@@ -118,8 +129,9 @@ function begin(next: Exclude<DragMode, null>, e: MouseEvent, which: Edge = 'se')
   startTop = pos.y
   startW = size.w
   startH = size.h
-  window.addEventListener('mousemove', onMouseMove)
-  window.addEventListener('mouseup', stop)
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', stop)
+  window.addEventListener('pointercancel', stop)
 }
 
 function toggleMin(): void {
@@ -174,12 +186,12 @@ onBeforeUnmount(stop)
     >
       <div
         class="fp-header"
-        @mousedown="begin('move', $event)"
+        @pointerdown="begin('move', $event)"
         @dblclick="maximized ? toggleMax() : reset()"
         @click="minimized && toggleMin()"
       >
         <span class="fp-title"><slot name="title">{{ title }}</slot></span>
-        <span class="fp-controls" @mousedown.stop>
+        <span class="fp-controls" @pointerdown.stop>
           <button class="fp-btn" type="button" title="最小化" @click="toggleMin">−</button>
           <button class="fp-btn" type="button" :title="maximized ? '还原' : '最大化'" @click="toggleMax">
             {{ maximized ? '❐' : '□' }}
@@ -188,16 +200,25 @@ onBeforeUnmount(stop)
         </span>
       </div>
       <div v-show="!minimized" class="fp-body"><slot /></div>
+      <!-- 底部把手：标题栏移出视口后仍能抓住拖回 -->
+      <div
+        v-if="!minimized && !maximized"
+        class="fp-grip"
+        title="拖动窗口（可移出顶部，用此把手拖回）"
+        @pointerdown.stop="begin('move', $event)"
+      >
+        <span class="fp-grip-dots">⋮⋮</span>
+      </div>
       <!-- 八方向缩放：四条边 + 四个角，边只缩放对应维度 -->
       <template v-if="!minimized && !maximized">
-        <div class="fp-edge fp-edge-n" title="上下调整高度" @mousedown.stop="begin('resize', $event, 'n')" />
-        <div class="fp-edge fp-edge-s" title="上下调整高度" @mousedown.stop="begin('resize', $event, 's')" />
-        <div class="fp-edge fp-edge-w" title="左右调整宽度" @mousedown.stop="begin('resize', $event, 'w')" />
-        <div class="fp-edge fp-edge-e" title="左右调整宽度" @mousedown.stop="begin('resize', $event, 'e')" />
-        <div class="fp-corner fp-corner-nw" @mousedown.stop="begin('resize', $event, 'nw')" />
-        <div class="fp-corner fp-corner-ne" @mousedown.stop="begin('resize', $event, 'ne')" />
-        <div class="fp-corner fp-corner-sw" @mousedown.stop="begin('resize', $event, 'sw')" />
-        <div class="fp-corner fp-corner-se" @mousedown.stop="begin('resize', $event, 'se')" />
+        <div class="fp-edge fp-edge-n" title="上下调整高度" @pointerdown.stop="begin('resize', $event, 'n')" />
+        <div class="fp-edge fp-edge-s" title="上下调整高度" @pointerdown.stop="begin('resize', $event, 's')" />
+        <div class="fp-edge fp-edge-w" title="左右调整宽度" @pointerdown.stop="begin('resize', $event, 'w')" />
+        <div class="fp-edge fp-edge-e" title="左右调整宽度" @pointerdown.stop="begin('resize', $event, 'e')" />
+        <div class="fp-corner fp-corner-nw" @pointerdown.stop="begin('resize', $event, 'nw')" />
+        <div class="fp-corner fp-corner-ne" @pointerdown.stop="begin('resize', $event, 'ne')" />
+        <div class="fp-corner fp-corner-sw" @pointerdown.stop="begin('resize', $event, 'sw')" />
+        <div class="fp-corner fp-corner-se" @pointerdown.stop="begin('resize', $event, 'se')" />
       </template>
     </div>
   </div>
@@ -293,6 +314,33 @@ onBeforeUnmount(stop)
   min-height: 0;
   overflow: auto;
   padding: 12px 16px 16px;
+}
+
+/* 底部把手：浮窗顶部移出视口后，这是永远能抓到的拖动点 */
+.fp-grip {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  padding: 2px 14px;
+  border-radius: 10px;
+  background: var(--sd-bg, #f5f7fa);
+  color: var(--sd-text-sub, #c0c4cc);
+  cursor: move;
+  user-select: none;
+  line-height: 1;
+  opacity: 0.75;
+}
+
+.fp-grip:hover {
+  opacity: 1;
+  color: var(--el-color-primary, #409eff);
+}
+
+.fp-grip-dots {
+  font-size: 14px;
+  letter-spacing: -2px;
 }
 
 /* 四条边：细长热区，鼠标移上去才显示，不挡内容 */
