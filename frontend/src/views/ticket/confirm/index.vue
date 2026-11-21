@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { ticketApi, type TicketDetail, type TicketImportCheck, type TicketImportResult, type TicketItem } from '@/api/ticket'
 import TicketReworkTag from '@/components/TicketReworkTag.vue'
 import { usePagination } from '@/composables/usePagination'
+import { useTicketSync } from '@/composables/useTicketSync'
 import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 
@@ -61,6 +62,9 @@ const { page, pageSize, total, rows, loading, load, reset } = usePagination<Tick
     date_to: filters.date_to || undefined,
   }),
 )
+
+// 二线回复/回填后，报单人的待确认队列自动刷新
+useTicketSync(load)
 
 onMounted(load)
 

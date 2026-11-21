@@ -3,6 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { restoreValue, restoreView, watchPersisted } from '@/composables/usePersistedView'
+import { useTicketSync } from '@/composables/useTicketSync'
 
 import {
   faqApi,
@@ -64,6 +65,11 @@ async function refreshPending(): Promise<void> {
   const res = await faqApi.candidates({ page: 1, page_size: 1, status: 'pending' })
   pendingTotal.value = res.total
 }
+
+// 其它登录位闭环/复核候选后，列表与角标自动刷新
+useTicketSync(async () => {
+  await Promise.all([load(), refreshPending()])
+})
 
 // ---------------- 生效 / 驳回 ----------------
 const confirmVisible = ref(false)

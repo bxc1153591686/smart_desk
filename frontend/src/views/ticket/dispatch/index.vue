@@ -8,6 +8,7 @@ import type { DictItem } from '@/api/types'
 import TicketReworkTag from '@/components/TicketReworkTag.vue'
 import { usePagination } from '@/composables/usePagination'
 import { restoreView, watchPersisted } from '@/composables/usePersistedView'
+import { useTicketSync } from '@/composables/useTicketSync'
 import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 
@@ -95,6 +96,11 @@ async function refreshAll(): Promise<void> {
   stats.value = s
   batches.value = b
 }
+
+// 别的登录位分派/退回/闭环后，本页队列与统计一起自动刷新，不用手动 F5
+useTicketSync(async () => {
+  await Promise.all([load(), refreshAll()])
+})
 
 onMounted(async () => {
   const [dicts, people] = await Promise.all([

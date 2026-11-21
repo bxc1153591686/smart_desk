@@ -11,6 +11,7 @@ import axios, { AxiosError, type AxiosRequestConfig, type InternalAxiosRequestCo
 import { ElMessage } from 'element-plus'
 
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/utils/auth'
+import { notifyTicketChanged } from '@/utils/ticketSync'
 import type { ApiResponse, TokenPayload } from './types'
 
 const BASE_URL = '/api/v1'
@@ -37,6 +38,20 @@ export function setTokenRefreshedHandler(fn: () => void): void {
 function toLogin(): void {
   clearTokens()
   unauthorizedHandler?.()
+}
+
+/**
+ * 写操作成功后广播给其它标签页。读接口（含 POST 的 AI 建议/导入预检）不广播，
+ * 否则一线点一次「生成建议」就会把二线所有列表都无谓地刷一遍。
+ */
+const READ_ONLY_TICKET_POST = /\/tickets\/\d+\/(?:recommend|suggest-reply)$|\/tickets\/import\/check$/
+function shouldBroadcastTicketChange(config?: InternalAxiosRequestConfig): boolean {
+  if (!config) return false
+  const method = (config.method ?? 'get').toLowerCase()
+  if (!['post', 'put', 'patch', 'delete'].includes(method)) return false
+  const url = config.url ?? ''
+  if (!url.startsWith('/tickets') && !url.startsWith('/faq/')) return false
+  return !READ_ONLY_TICKET_POST.test(url)
 }
 
 export const http = axios.create({ baseURL: BASE_URL, timeout: 15000 })
@@ -95,7 +110,10 @@ http.interceptors.response.use(
     const body = resp.data as ApiResponse<unknown>
     // 文件下载等非契约响应直接放行（本阶段没有，留口子比事后改拦截器便宜）
     if (body === null || typeof body !== 'object' || !('code' in body)) return resp.data
-    if (body.code === 0) return body.data
+    if (body.code === 0) {
+      if (shouldBroadcastTicketChange(resp.config)) notifyTicketChanged()
+      return body.data
+    }
     ElMessage.error(body.msg || '请求失败')
     return Promise.reject(new Error(body.msg))
   },

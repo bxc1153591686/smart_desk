@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { ticketApi, type HistoryItem, type ReplySuggestion, type TicketDetail, type TicketItem } from '@/api/ticket'
 import TicketReworkTag from '@/components/TicketReworkTag.vue'
 import { usePagination } from '@/composables/usePagination'
+import { useTicketSync } from '@/composables/useTicketSync'
 import { useUserStore } from '@/stores/user'
 import { formatTime } from '@/utils/format'
 
@@ -84,6 +85,9 @@ const { page, pageSize, total, rows, loading, load, reset } = usePagination<Tick
     date_to: filters.date_to || undefined,
   }),
 )
+
+// 一线采纳/改派后，二线待处理队列自动刷新
+useTicketSync(load)
 
 onMounted(load)
 
