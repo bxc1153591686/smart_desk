@@ -5,6 +5,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { restoreValue, restoreView, watchPersisted } from '@/composables/usePersistedView'
 import { useTicketSync } from '@/composables/useTicketSync'
 
+import FloatingPanel from '@/components/FloatingPanel.vue'
+
 import {
   faqApi,
   type FaqCandidate,
@@ -623,13 +625,11 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <!-- 版本对比 -->
-    <el-dialog
-      v-model="compareVisible"
-      :title="diff ? `${diff.doc_key} · v${diff.base_version} → v${diff.target_version}` : '版本对比'"
-      width="760px"
-      draggable
-    >
+    <!-- 版本对比：独立浮窗，可拖动/缩放/最小化/最大化，背景仍可滚动对照原文 -->
+    <FloatingPanel v-model="compareVisible">
+      <template #title>
+        {{ diff ? `${diff.doc_key} · v${diff.base_version} → v${diff.target_version}` : '版本对比' }}
+      </template>
       <el-skeleton v-if="compareLoading" :rows="8" animated />
       <template v-else-if="diff">
         <div v-if="!diff.diff.length" class="muted">两个版本内容一致</div>
@@ -639,10 +639,7 @@ onMounted(async () => {
           </div>
         </div>
       </template>
-      <template #footer>
-        <el-button @click="compareVisible = false">关闭</el-button>
-      </template>
-    </el-dialog>
+    </FloatingPanel>
   </div>
 </template>
 
