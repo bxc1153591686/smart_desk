@@ -42,13 +42,18 @@ const panelStyle = computed(() => ({
 }))
 
 type DragMode = 'move' | 'resize' | null
+type Edge = 'n' | 's' | 'w' | 'e' | 'nw' | 'ne' | 'sw' | 'se'
 let mode: DragMode = null
+let edge: Edge = 'se'
 let startX = 0
 let startY = 0
 let startLeft = 0
 let startTop = 0
 let startW = 0
 let startH = 0
+
+const minW = () => Math.min(props.minWidth, startW)
+const minH = () => Math.min(props.minHeight, startH)
 
 function reset(): void {
   minimized.value = false
@@ -72,12 +77,26 @@ function onMouseMove(e: MouseEvent): void {
   const dx = e.clientX - startX
   const dy = e.clientY - startY
   if (mode === 'move') {
-    // 允许拖出视口（往上、往左都可以），只留一小块在可见区，避免找不到窗口
+    // 标题栏必须留在视口内，否则拖上去就再也抓不回来了（上一条反馈的问题）
     pos.x = Math.min(Math.max(startLeft + dx, -(size.w - 120)), window.innerWidth - 120)
-    pos.y = Math.min(Math.max(startTop + dy, -(size.h - 60)), window.innerHeight - 60)
+    pos.y = Math.min(Math.max(startTop + dy, 0), window.innerHeight - 48)
   } else {
-    size.w = Math.max(props.minWidth, Math.min(startW + dx, window.innerWidth * 2))
-    size.h = Math.max(props.minHeight, Math.min(startH + dy, window.innerHeight * 2))
+    // 八方向缩放：边只动一个维度，角同时动两个；对边固定
+    if (edge.includes('e')) size.w = Math.max(minW(), Math.min(startW + dx, window.innerWidth * 2))
+    if (edge.includes('w')) {
+      const w = Math.max(minW(), Math.min(startW - dx, window.innerWidth * 2))
+      pos.x = startLeft + (startW - w)
+      size.w = w
+    }
+    if (edge.includes('s')) size.h = Math.max(minH(), Math.min(startH + dy, window.innerHeight * 2))
+    if (edge.includes('n')) {
+      const h = Math.max(minH(), Math.min(startH - dy, window.innerHeight * 2))
+      pos.y = startTop + (startH - h)
+      size.h = h
+    }
+    // 缩放也不让标题栏跑出视口
+    pos.x = Math.min(Math.max(pos.x, -(size.w - 120)), window.innerWidth - 120)
+    pos.y = Math.min(Math.max(pos.y, 0), window.innerHeight - 48)
   }
 }
 
@@ -87,11 +106,12 @@ function stop(): void {
   window.removeEventListener('mouseup', stop)
 }
 
-function begin(next: Exclude<DragMode, null>, e: MouseEvent): void {
+function begin(next: Exclude<DragMode, null>, e: MouseEvent, which: Edge = 'se'): void {
   if (maximized.value || minimized.value) return
   e.preventDefault()
   stop()
   mode = next
+  edge = which
   startX = e.clientX
   startY = e.clientY
   startLeft = pos.x
@@ -168,12 +188,17 @@ onBeforeUnmount(stop)
         </span>
       </div>
       <div v-show="!minimized" class="fp-body"><slot /></div>
-      <div
-        v-show="!minimized && !maximized"
-        class="fp-resize"
-        title="拖动调整大小"
-        @mousedown.stop="begin('resize', $event)"
-      />
+      <!-- 八方向缩放：四条边 + 四个角，边只缩放对应维度 -->
+      <template v-if="!minimized && !maximized">
+        <div class="fp-edge fp-edge-n" title="上下调整高度" @mousedown.stop="begin('resize', $event, 'n')" />
+        <div class="fp-edge fp-edge-s" title="上下调整高度" @mousedown.stop="begin('resize', $event, 's')" />
+        <div class="fp-edge fp-edge-w" title="左右调整宽度" @mousedown.stop="begin('resize', $event, 'w')" />
+        <div class="fp-edge fp-edge-e" title="左右调整宽度" @mousedown.stop="begin('resize', $event, 'e')" />
+        <div class="fp-corner fp-corner-nw" @mousedown.stop="begin('resize', $event, 'nw')" />
+        <div class="fp-corner fp-corner-ne" @mousedown.stop="begin('resize', $event, 'ne')" />
+        <div class="fp-corner fp-corner-sw" @mousedown.stop="begin('resize', $event, 'sw')" />
+        <div class="fp-corner fp-corner-se" @mousedown.stop="begin('resize', $event, 'se')" />
+      </template>
     </div>
   </div>
 </template>
@@ -270,22 +295,88 @@ onBeforeUnmount(stop)
   padding: 12px 16px 16px;
 }
 
-.fp-resize {
+/* 四条边：细长热区，鼠标移上去才显示，不挡内容 */
+.fp-edge {
   position: absolute;
-  right: 0;
+  z-index: 2;
+  background: transparent;
+}
+
+.fp-edge:hover {
+  background: var(--el-color-primary-light-8, #d9ecff);
+}
+
+.fp-edge-n {
+  top: 0;
+  left: 10px;
+  right: 10px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.fp-edge-s {
   bottom: 0;
-  width: 18px;
-  height: 18px;
+  left: 10px;
+  right: 10px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.fp-edge-w {
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.fp-edge-e {
+  right: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+/* 四个角：角热区盖在边上面 */
+.fp-corner {
+  position: absolute;
+  z-index: 3;
+  width: 12px;
+  height: 12px;
+}
+
+.fp-corner-nw {
+  top: 0;
+  left: 0;
   cursor: nwse-resize;
 }
 
-.fp-resize::after {
+.fp-corner-ne {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.fp-corner-sw {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.fp-corner-se {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
+}
+
+.fp-corner-se::after {
   content: '';
   position: absolute;
   right: 3px;
   bottom: 3px;
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-right: 2px solid var(--sd-text-sub, #c0c4cc);
   border-bottom: 2px solid var(--sd-text-sub, #c0c4cc);
 }
