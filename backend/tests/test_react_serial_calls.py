@@ -49,29 +49,34 @@ class _RecordingLlm:
         raise AssertionError("ReAct 循环不应调用 chat()")
 
 
+def _fake_query(text: str):
+    """替换 ticket_query handler，让观察结果可控（不依赖数据库）。"""
+
+    async def handler(_args, _user, _db):
+        return tool_box.ToolResult(name="ticket_query", readonly=True, summary=text)
+
+    return handler
+
+
 class TestSerialToolCalls:
     async def test_only_first_call_executed_rest_marked(self, monkeypatch):
-        async def fake_weather(_params):
-            return {
-                "current": {"temperature_2m": 20.0, "weather_code": 0, "wind_speed_10m": 3.0},
-                "daily": {
-                    "temperature_2m_max": [25.0],
-                    "temperature_2m_min": [15.0],
-                    "precipitation_probability_max": [0],
-                },
-            }
-
-        monkeypatch.setattr(tool_box, "_weather_api", fake_weather)
+        monkeypatch.setitem(
+            tool_box._HANDLERS, "ticket_query", _fake_query("查到同类单：打印机卡纸由硬件组处理")
+        )
         fake = _RecordingLlm(
             [
                 _reply(
                     "",
                     [
-                        ToolCall(id="c1", name="weather_query", arguments={"reason": "上门单"}),
+                        ToolCall(
+                            id="c1",
+                            name="ticket_query",
+                            arguments={"keyword": "打印机", "reason": "查历史"},
+                        ),
                         ToolCall(
                             id="c2",
                             name="ticket_query",
-                            arguments={"keyword": "打印机", "reason": "查历史"},
+                            arguments={"keyword": "蓝屏", "reason": "再查一条"},
                         ),
                     ],
                 ),
@@ -84,10 +89,10 @@ class TestSerialToolCalls:
         result = await runtime.run("dispatch", "打印机卡纸，需要上门换搓纸轮")
 
         assert result.answer == "推荐硬件设备组。"
-        # 一轮只执行一个：tool_calls 计数为 1，且只有 weather_query 的 span
+        # 一轮只执行一个：tool_calls 计数为 1，且只有第一个 ticket_query 的 span
         assert result.tool_calls == 1
         tool_spans = [s.name for s in result.trace.spans if s.name.startswith("tool:")]
-        assert tool_spans == ["tool:weather_query"]
+        assert tool_spans == ["tool:ticket_query"]
 
         # 第二轮上下文里必须出现"未执行 + 不得编造"的 tool 消息
         second_round = fake.seen[1]
@@ -98,17 +103,11 @@ class TestSerialToolCalls:
         assert dropped[0]["tool_call_id"] == "c2"
 
     async def test_single_call_executes_normally(self, monkeypatch):
-        async def fake_weather(_params):
-            return {
-                "current": {"temperature_2m": 20.0, "weather_code": 61, "wind_speed_10m": 3.0},
-                "daily": {
-                    "temperature_2m_max": [22.0],
-                    "temperature_2m_min": [16.0],
-                    "precipitation_probability_max": [80],
-                },
-            }
-
-        monkeypatch.setattr(tool_box, "_weather_api", fake_weather)
+        monkeypatch.setitem(
+            tool_box._HANDLERS,
+            "ticket_query",
+            _fake_query("历史单据：打印机卡纸由硬件组更换搓纸轮解决"),
+        )
         fake = _RecordingLlm(
             [
                 _reply(
@@ -116,12 +115,12 @@ class TestSerialToolCalls:
                     [
                         ToolCall(
                             id="c1",
-                            name="weather_query",
-                            arguments={"campus": "总部园区", "reason": "上门"},
+                            name="ticket_query",
+                            arguments={"keyword": "打印机", "reason": "查历史"},
                         )
                     ],
                 ),
-                _reply("带雨具。"),
+                _reply("推荐硬件设备组。"),
             ]
         )
         runtime = AgentRuntime(db=None, user=_user())
@@ -131,8 +130,8 @@ class TestSerialToolCalls:
 
         assert result.result_status == "success"
         assert result.tool_calls == 1
-        # 观察里要能看到真实天气结论，模型不必自己猜
+        # 观察里要能看到真实工具结论，模型不必自己猜
         observation = [
             m for m in fake.seen[1] if m.get("role") == "tool" and m.get("tool_call_id") == "c1"
         ]
-        assert observation and "雨具" in observation[0]["content"]
+        assert observation and "更换搓纸轮" in observation[0]["content"]

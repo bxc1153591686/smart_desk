@@ -95,7 +95,7 @@ class TestToolSchemas:
 
     def test_schemas_only_for_bound_tools(self):
         names = [s["function"]["name"] for s in tool_box.schemas_for("dispatch")]
-        assert names == ["ticket_query", "rag_search", "ticket_batch_group", "weather_query"]
+        assert names == ["ticket_query", "rag_search", "ticket_batch_group"]
 
     def test_declared_tools_exist_in_registry(self):
         from app.agents.registry import AGENTS

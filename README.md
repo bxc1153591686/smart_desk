@@ -161,8 +161,7 @@ cd backend && uv run alembic upgrade head        # 建 ai_agent_config、ai_exec
   知识问答（RAG）/ 周报分析（LangGraph）。架构、工具、确认点、流程图在
   `backend/app/agents/registry.py`——那是代码事实；`ai_agent_config` 只存启停、提示词、模型与温度，
   运营改提示词不发版，改架构必须发版。
-- **工具契约**：`rag_search` / `ticket_query` / `ticket_batch_group` / `faq_propose` / `builtin_stats` /
-  `weather_query`（第三方 Open-Meteo 只读 API，出网超时即降级，不编造）。
+- **工具契约**：`rag_search` / `ticket_query` / `ticket_batch_group` / `faq_propose` / `builtin_stats`。
   调用顺序是**工具归属 → 权限码 → 参数（含 reason）→ handler**：少一次校验就是越权。
   `reason` 必填——它不给人看，是让 trace 里每一步都带"为什么调这个工具"。
 - **写工具只产草稿**：`faq_propose` 返回 `need_confirm=true` 的草稿，不落库；落库只走 REST，

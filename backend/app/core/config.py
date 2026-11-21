@@ -140,13 +140,6 @@ class Settings(BaseSettings):
     # 单次运行的总超时（秒）：ReAct 循环里每步都有模型调用，没有总闸会拖到前端超时
     agent_timeout: float = 120.0
 
-    # ---- 第三方 API 只读工具（阶段三：出网集成，非自建数据源）----
-    # 园区天气：派外勤/上门单前看一眼目的地天气（暴雨、高温影响上门安排）。
-    # Open-Meteo 免费、无需 key，默认走它；换成内部气象网关只改 base 即可。
-    weather_api_base: str = "https://api.open-meteo.com/v1/forecast"
-    # 出网超时给得短：外部服务慢不能拖住分派，超时即按"不可用"降级，不影响推荐结论
-    weather_timeout: float = 4.0
-
     # ---- MCP（阶段二：把 ticket_query / faq_propose 拆成独立工具服务）----
     # inproc 进程内直调 / mcp 走 MCP 协议（不可用时自动降级为 inproc，并在结果里注明）
     agent_tool_transport: Literal["inproc", "mcp"] = "inproc"
