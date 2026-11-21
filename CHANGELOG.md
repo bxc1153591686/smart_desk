@@ -24,6 +24,9 @@
 - FAQ 候选列表/详情按权限收口：只有起草权的人看自己起草的候选，主管看全部
 - 周报统计口径对齐状态机：`reviewing` 改为 `pending_confirm`（待报单员验收），
   并给出本周 FAQ 新增候选 / 生效版本的真实数字，提示词不再要求编造「反复问题」结论
+- 移除分派推荐 Agent 的园区天气工具（`weather_query`）：与分派业务无关且被提示词自我否定，
+  分派工具收敛为 `ticket_query` / `rag_search` / `ticket_batch_group`；评分标准中的
+  "第三方 API"加分点改为讲 MCP 不可用时自动降级 inproc 的真实能力
 
 ### 修复
 
