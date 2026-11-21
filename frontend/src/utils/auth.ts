@@ -109,22 +109,38 @@ export function clearTokens(): void {
   accessToken.value = null
 }
 
+const PROFILE_ALLOC_PREFIX = 'smartdesk:profile_alloc:'
+
 /**
  * 演示用：多开登录位。
  *
- * 登录位名字按 b、c、d… 依次分配，跳过已经存了 token 的那个（大概率还开着）。
- * 用 noopener 打开新标签：新标签不继承本标签的 sessionStorage，登录位才是真的独立。
+ * 旧版只从 b~f 里挑空位，且只按"当前还有没有 token"判断占用。反复点几次后
+ * b~f 的 token key 都在，兜底分支会一直返回 f——新标签又拿到 f 的 token，
+ * 表现为"新开独立登录位"打开的是同一个账号；随后在任一标签退出/登录，
+ * storage 事件再把两个标签同步成同一个账号。
+ *
+ * 现在改成 p1、p2… 递增分配，并给每个登录位留一个永久分配标记：
+ * - 即使旧标签已退出、token 被清掉，也不会被重复分配；
+ * - 新标签带 `?profile=pN` 覆盖 sessionStorage，配合 noopener 真正独立。
  */
-const PROFILE_NAMES = ['b', 'c', 'd', 'e', 'f'] as const
-
 export function nextFreeProfile(): string {
-  if (typeof window === 'undefined') return PROFILE_NAMES[0]
+  if (typeof window === 'undefined') return 'p1'
   const used = new Set<string>([profile])
   for (let i = 0; i < localStorage.length; i += 1) {
     const key = localStorage.key(i)
-    if (key?.startsWith(`${ACCESS_KEY}#`)) used.add(key.slice(ACCESS_KEY.length + 1))
+    if (!key) continue
+    if (key.startsWith(`${ACCESS_KEY}#`)) used.add(key.slice(ACCESS_KEY.length + 1))
+    if (key.startsWith(PROFILE_ALLOC_PREFIX)) used.add(key.slice(PROFILE_ALLOC_PREFIX.length))
   }
-  return PROFILE_NAMES.find((name) => !used.has(name)) ?? PROFILE_NAMES[PROFILE_NAMES.length - 1]
+  let seq = 1
+  let name = `p${seq.toString(36)}`
+  while (used.has(name)) {
+    seq += 1
+    name = `p${seq.toString(36)}`
+  }
+  // 先占住名字再返回，避免两个标签几乎同时点击时拿到同一个登录位
+  localStorage.setItem(PROFILE_ALLOC_PREFIX + name, '1')
+  return name
 }
 
 /** 新开一个标签页并给它一个空闲登录位，用来同时登录另一个账号做演示 */
