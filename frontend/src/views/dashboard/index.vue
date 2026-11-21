@@ -9,17 +9,33 @@ const router = useRouter()
 
 const profile = computed(() => userStore.profile)
 
-const modules = [
-  { title: '报修验收台', desc: '我要报修、批量导入、验收闭环（有效关单/无效退回）', perm: 'ticket:confirm', path: '/ticket/confirm' },
-  { title: '工单分派台', desc: '推荐、采纳、改派、同源批量合并确认', perm: 'ticket:assign', path: '/ticket/dispatch' },
-  { title: '二线复核', desc: '待二线处理、回复提交复核、错分退回', perm: 'ticket:review', path: '/ticket/review' },
-  { title: '知识问答', desc: '引用可溯源的检索增强问答', perm: 'kb:chat', path: '/knowledge/chat' },
-  { title: '问答评估', desc: '用例运行、命中率与人工判定', perm: 'eval:run', path: '/knowledge/eval' },
-  { title: '用户管理', desc: '账号 CRUD、角色分配、重置密码', perm: 'system:user', path: '/system/user' },
-  { title: '角色权限', desc: '权限矩阵勾选，保存后重新登录生效', perm: 'system:role', path: '/system/role' },
-]
+interface ModuleItem {
+  title: string
+  desc: string
+  path: string
+  group: string
+}
 
-const visibleModules = computed(() => modules.filter((m) => userStore.hasPerm(m.perm)))
+// 与侧边菜单同源：直接从路由表推导，避免"菜单有入口、工作台卡片却没列出来"。
+const modules = computed<ModuleItem[]>(() => {
+  const root = router.options.routes.find((r) => r.path === '/')
+  const out: ModuleItem[] = []
+  for (const route of root?.children ?? []) {
+    const meta = route.meta ?? {}
+    if (meta.hidden || !meta.group || route.path === 'dashboard') continue
+    const permission = meta.permission as string | undefined
+    if (permission && !userStore.hasPerm(permission)) continue
+    out.push({
+      title: (meta.title as string) ?? route.path,
+      desc: (meta.desc as string) ?? '',
+      path: `/${route.path}`,
+      group: meta.group as string,
+    })
+  }
+  return out
+})
+
+const visibleModules = modules
 </script>
 
 <template>
@@ -60,7 +76,7 @@ const visibleModules = computed(() => modules.filter((m) => userStore.hasPerm(m.
 
     <div class="section-title">你的可用模块</div>
     <el-row :gutter="16">
-      <el-col v-for="item in visibleModules" :key="item.perm" :span="8" class="col">
+      <el-col v-for="item in visibleModules" :key="item.path" :span="8" class="col">
         <el-card shadow="hover" class="module" @click="router.push(item.path)">
           <div class="module-title">{{ item.title }}</div>
           <div class="module-desc">{{ item.desc }}</div>
