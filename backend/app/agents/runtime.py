@@ -122,6 +122,43 @@ def _strip_field_names(text: str) -> str:
     return cleaned.replace("（）", "").replace("()", "").strip()
 
 
+# "两个数字对不上但其实是口径差异"这类误报的典型措辞
+_FALSE_ALARM_WORDS = ("矛盾", "不一致", "对不上", "不相等", "冲突")
+# 两种口径的标志：只有"按关闭时间的闭环量"与"当前状态分布的已闭环"被同时拿来对比，
+# 才算口径误报。单独出现字段名不能放行——真问题（编造数字）也可能夹带字段名。
+_CLOSED_CALIBER = re.compile(r"closed|按关闭", re.I)
+_STATUS_CALIBER = re.compile(r"by_status|已闭环|当前状态", re.I)
+
+
+def _is_false_alarm(reason: str) -> bool:
+    """判断质检原因是不是把合法的口径差异当成了问题。"""
+    return bool(
+        _CLOSED_CALIBER.search(reason)
+        and _STATUS_CALIBER.search(reason)
+        and any(w in reason for w in _FALSE_ALARM_WORDS)
+    )
+
+
+def _weekly_check_verdict(check_content: str | None) -> tuple[str | None, bool]:
+    """把质检员的两行输出解析成 (note, passed)。
+
+    质检员偶尔不按规范输出：写英文字段名，或把按关闭时间统计的"闭环量"与
+    "按当前状态分布的已闭环"当成矛盾。两者分母本就不同，这类误报若标黄会误导主管，
+    统一放行。真正用中文指出的编造 / 空话仍会落到 need_input 让人复核。
+    """
+    raw = (check_content or "").strip()
+    if raw.upper().startswith("PASS"):
+        return None, True
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    reason = lines[-1] if lines else ""
+    if _is_false_alarm(reason):
+        return None, True
+    if not reason:
+        return "自检未通过：质检员未说明原因", False
+    reason = re.sub(r"\s+", " ", _strip_field_names(reason))[:160]
+    return "自检未通过：" + reason, False
+
+
 def _assistant_msg(reply: LlmToolReply) -> LlmMessage:
     """把模型返回的 tool_calls 原样回填：少一个 id 下一轮就会 400。"""
     return {
@@ -744,9 +781,16 @@ class AgentRuntime:
                     {
                         "role": "system",
                         "content": (
-                            "你是周报质检员。检查报告里的每个数字是否都能在给定数据中找到、"
+                            "你是周报质检员。检查报告里的数字是否都能在给定数据中找到、"
                             "是否出现「加强管理」这类空话、是否有编造的结论。"
-                            "只回答两行：第一行 PASS 或 FAIL，第二行一句话原因。"
+                            "只回答两行：第一行 PASS 或 FAIL，第二行一句话原因（用中文，"
+                            "不要出现 closed、by_status、snapshot 这类英文字段名）。\n"
+                            "重要：以下两个数字不同是正常的，不是矛盾，不要据此判 FAIL——"
+                            "closed 是「窗口内按关闭时间关闭的单」，by_status 里的"
+                            "「已闭环」是「窗口内新建的单当前处于已闭环状态」，"
+                            "两者统计口径与分母都不同；snapshot.total 是全量存量，"
+                            "与窗口内新增 created 不同也不是矛盾。"
+                            "只要数字能在给定数据里找到，就应判 PASS。"
                         ),
                     },
                     {
@@ -765,16 +809,10 @@ class AgentRuntime:
             )
         usage.add(_as_tool_reply(check))
 
-        verdict = (check.content or "").upper()
-        note = (
-            None
-            if verdict.startswith("PASS")
-            else "自检未通过："
-            + ((check.content or "").splitlines()[-1][:160] if check.content else "无输出")
-        )
+        note, passed = _weekly_check_verdict(check.content)
         return {
             "answer": draft,
-            "status": "success" if note is None else "need_input",
+            "status": "success" if passed else "need_input",
             "note": note,
             "findings": findings,
         }

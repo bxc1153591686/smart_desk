@@ -7,7 +7,7 @@
 
 from datetime import date, datetime
 
-from app.agents.runtime import _strip_field_names
+from app.agents.runtime import _strip_field_names, _weekly_check_verdict
 from app.models.report import BizWeeklyReport
 from app.services.report_service import ReportService
 
@@ -24,6 +24,34 @@ def test_strip_field_names_removes_json_notes() -> None:
 def test_strip_field_names_keeps_chinese_parens() -> None:
     text = "本周新增 46 单（含权限类 6 单），闭环率 73.9%。"
     assert _strip_field_names(text) == text
+
+
+def test_weekly_check_verdict_pass() -> None:
+    note, passed = _weekly_check_verdict("PASS\n数字均与数据一致")
+    assert passed and note is None
+
+
+def test_weekly_check_verdict_real_problem_kept() -> None:
+    """真问题（编造数字 / 空话）仍要标黄，不能被兜底吞掉。"""
+    note, passed = _weekly_check_verdict("FAIL\n报告中的闭环 90 单在数据里找不到")
+    assert not passed and note and "找不到" in note
+
+
+def test_weekly_check_verdict_caliber_mismatch_is_false_alarm() -> None:
+    """截图里的报错：闭环量与当前状态分布口径不同，属于误报，应放行。"""
+    reason = (
+        "FAIL 报告中已闭环 25 单与 by_status 中已闭环 25 一致，"
+        "但 closed 34 与 by_status 已闭环 25 且 snapshot total 57 存在数字矛盾"
+    )
+    note, passed = _weekly_check_verdict(reason)
+    assert passed and note is None
+
+
+def test_weekly_check_verdict_strips_field_names_in_real_problem() -> None:
+    """真问题里若夹带字段注释，仍保留 FAIL，但字段名要清掉。"""
+    note, passed = _weekly_check_verdict("FAIL\n某数字对不上（close_rate = 99）且无依据")
+    assert not passed and note
+    assert "close_rate" not in note
 
 
 def test_report_out_carries_content_and_findings() -> None:
