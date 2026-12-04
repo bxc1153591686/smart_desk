@@ -55,5 +55,11 @@ export const reportApi = {
     request<WeeklyReport>({ url: '/reports', method: 'post', params: { days } }),
   list: (params: { page: number; page_size: number }) =>
     request<PageResult<WeeklyReportItem>>({ url: '/reports', params }),
-  detail: (id: number) => request<WeeklyReport>({ url: `/reports/${id}` }),
+  /** 轮询用的详情请求：silent 不弹全局红条，短超时避免偶发抖动卡住整个轮询。 */
+  detail: (id: number, silent = false) =>
+    request<WeeklyReport>({
+      url: `/reports/${id}`,
+      timeout: silent ? 8000 : 15000,
+      silent,
+    }),
 }

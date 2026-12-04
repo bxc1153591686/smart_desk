@@ -16,7 +16,7 @@ import type { ApiResponse, TokenPayload } from './types'
 
 const BASE_URL = '/api/v1'
 
-type RetriableConfig = InternalAxiosRequestConfig & { _retried?: boolean }
+type RetriableConfig = InternalAxiosRequestConfig & { _retried?: boolean; silent?: boolean }
 
 let unauthorizedHandler: (() => void) | null = null
 let tokenRefreshedHandler: (() => void) | null = null
@@ -148,13 +148,18 @@ http.interceptors.response.use(
       return Promise.reject(new Error(body?.msg || 'unauthorized'))
     }
 
-    ElMessage.error(describeTransportError(error, body?.msg || ''))
+    // silent 请求（周报轮询）自己处理失败：偶发一次超时不该弹红条打断等待，
+    // 页面交给调用方按"连续失败才停"的容错逻辑处理。
+    if (!cfg?.silent) ElMessage.error(describeTransportError(error, body?.msg || ''))
     return Promise.reject(error)
   },
 )
 
+/** 调用方可选 `silent`：请求失败时不弹全局红条，交给调用方自己处理（如周报轮询） */
+export type RequestConfig = AxiosRequestConfig & { silent?: boolean }
+
 /** 泛型包装：调用处 `request<T>({ url, method })` 直接拿到 T，不用二次断言 */
-export function request<T>(config: AxiosRequestConfig): Promise<T> {
+export function request<T>(config: RequestConfig): Promise<T> {
   // axios 的 request 第二泛型在不同版本间签名有变动（1.12 起多了 AxiosResponseResult），
   // 这里统一收敛一次断言，避免每个 api 文件都写 as
   return http.request(config) as unknown as Promise<T>
