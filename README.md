@@ -52,11 +52,12 @@ cd backend && uv run alembic upgrade head
 # 3. 只想先看 SQL 不执行（人工复核用；deploy/sql/02-schema-init.sql 是同一份渲染结果）
 cd backend && uv run alembic upgrade head --sql
 
-# 4. 种子数据：5 个内置角色 + 16 个权限码 + 权限矩阵 + 6 类字典 + 6 个演示账号
+# 4. 种子数据：6 个内置角色 + 22 个权限码 + 权限矩阵 + 6 类字典 + 演示账号
 #    （幂等，可重复执行；只重置角色矩阵，不会覆盖已改过的账号密码）
 mysql -uroot -p smartdesk < deploy/sql/03-seed-rbac.sql
 ```
-> 演示账号：`admin / Admin@123`（种子值）、`supervisor|frontline|secondline|viewer / Smart@123`。
+> 演示账号：`admin / Admin@123`（种子值）、`supervisor|frontline|secondline|viewer|reporter / Smart@123`。
+> 报修员用 `reporter / reporter02 / reporter03` 登录「报修验收台」提单与验收；管理员同样可在验收台代验任意单（留审计）。
 > 注意：本机演示环境里 admin 的密码在开发过程中已改成 `Admin@123`，重跑 03 脚本不会覆盖它
 > （`INSERT IGNORE` 语义）；新建库则仍是 `Admin@123`，以首次登录的实际值为准。
 > 仅限本地演示，共享环境部署前必须改密（登录页的"演示账号"快捷入口同步删除）。

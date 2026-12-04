@@ -65,7 +65,7 @@ smartdesk/
 - 名称：智服台 SmartDesk · IT 服务台智能体平台（FastAPI + Vue3 前后端分离）
 - 技术栈：Vue3 + TypeScript + Element Plus / FastAPI + SQLAlchemy 2.0 + Pydantic v2 / MySQL 8 / Chroma / LangChain + LangGraph / MCP
 - 环境：Python 3.13.x，uv 管理，命令一律 `uv run` / `uv add` 前缀
-- 业务：工单分派（智能推荐/采纳改派/批量合并）、二线有效性回填、FAQ 候选与版本、RAG 知识问答与评估、5 个智能体（ReAct / Plan&Execute / Router+Skill / RAG / LangGraph）、模型服务管理、RBAC 权限矩阵
+- 业务：报修登记与验收（报修员提单、有效关单/无效退回）、工单分派（智能推荐/采纳改派/批量合并）、二线处理回填、FAQ 候选与版本、RAG 知识问答与评估、运营周报、5 个智能体（ReAct / Plan&Execute / Router+Skill / RAG / LangGraph）、模型服务管理、RBAC 权限矩阵（6 角色含报修员）
 
 ## 全局硬性规则（不可豁免）
 1. 不得自动执行任何账号或权限变更；工单状态变更与 FAQ 生效必须经人工确认接口，Agent 只产出候选
