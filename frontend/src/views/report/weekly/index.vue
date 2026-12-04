@@ -27,9 +27,12 @@ const current = ref<WeeklyReport | null>(null)
 const history = ref<WeeklyReportItem[]>([])
 const loading = ref(false)
 const generating = ref(false)
+const switching = ref(false)
 
 let timer: number | undefined
 let waited = 0
+let pollFailures = 0
+let selectSeq = 0
 
 const findings = computed(() => current.value?.findings ?? {})
 const created = computed(() => findings.value.created ?? 0)
@@ -115,22 +118,30 @@ async function loadHistory(): Promise<void> {
 }
 
 async function selectReport(id: number): Promise<void> {
-  if (generating.value) return
-  loading.value = true
+  if (generating.value || current.value?.id === id) return
+  // 只淡出正文区、不动整页骨架：详情接口很快，切骨架会让刚点的历史列表一起闪掉。
+  const seq = ++selectSeq
+  switching.value = true
   try {
-    current.value = await reportApi.detail(id)
+    const detail = await reportApi.detail(id)
+    if (seq !== selectSeq) return // 期间又点了别的期次，丢弃这次旧结果
+    current.value = detail
+    // 同步窗口下拉框与所选报告的口径：否则会弹"展示与所选不一致"告警把页面顶一下。
+    days.value = detail.days
   } finally {
-    loading.value = false
+    if (seq === selectSeq) switching.value = false
   }
 }
 
 function startPolling(id: number): void {
   stopPolling()
   waited = 0
+  pollFailures = 0
   timer = window.setInterval(async () => {
     waited += 3000
     try {
-      const detail = await reportApi.detail(id)
+      const detail = await reportApi.detail(id, true)
+      pollFailures = 0
       current.value = detail
       if (detail.status !== 'generating') {
         stopPolling()
@@ -145,8 +156,14 @@ function startPolling(id: number): void {
         ElMessage.warning('生成时间较长，已停止等待。稍后可在历史期次里刷新查看')
       }
     } catch {
-      stopPolling()
-      generating.value = false
+      // 单次超时/网络抖动不终止轮询：周报在后台照常跑，只是这一下没读到状态。
+      // 连续失败 5 次（约 15 秒）才放弃，避免偶发抖动把页面永久卡在骨架屏。
+      pollFailures += 1
+      if (pollFailures >= 5) {
+        stopPolling()
+        generating.value = false
+        ElMessage.warning('暂时读不到生成进度，后台可能仍在生成，请稍后在历史期次里刷新查看')
+      }
     }
   }, 3000)
 }
@@ -267,6 +284,7 @@ onBeforeUnmount(stopPolling)
       </el-skeleton>
 
       <template v-else>
+        <div class="report-content" :class="{ 'is-switching': switching }">
         <el-row :gutter="12" class="metrics">
           <el-col :span="6">
             <div class="metric">
@@ -384,6 +402,7 @@ onBeforeUnmount(stopPolling)
             </el-card>
           </el-col>
         </el-row>
+        </div>
       </template>
     </template>
 
@@ -504,6 +523,14 @@ onBeforeUnmount(stopPolling)
 }
 .grid {
   align-items: flex-start;
+}
+/* 切换历史期次时正文区轻微淡出淡入：无需整页骨架，原地换数据即可。
+   过渡很短，避免详情秒回时出现明显闪烁。 */
+.report-content {
+  transition: opacity 0.18s ease;
+}
+.report-content.is-switching {
+  opacity: 0.45;
 }
 .card-head {
   display: flex;
